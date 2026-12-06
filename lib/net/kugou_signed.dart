@@ -64,6 +64,10 @@ class KugouSigned {
   /// `/v5/url` 会按曲目族解析请求的 quality，可能给高一档也可能降档，
   /// 唯一可信的判据是回包 hash 与手里 hash_high / hash_flac / hash_320 的比对。
   static String lastServedHash = '';
+
+  /// 本次回包里的全部候选地址（url + backupUrl，去重保序）。
+  /// 首个 CDN 出错时播放侧按这个列表换下一个，不再一条不通就整首播不了。
+  static List<String> lastCandidates = [];
   static int lastServedBytes = 0;
 
   // MARK: - 指纹 / 会话种子
@@ -326,12 +330,16 @@ class KugouSigned {
       final fp = (json?['fail_process'] as List?)?.whereType<String>().join('+') ?? '';
       lastFailProcess = fp;
 
-      final candidates = strList(json?['url']) +
+      final rawCandidates = strList(json?['url']) +
           strList(json?['backupUrl']) +
           strList(json?['backup_url']);
-      final first = candidates.isEmpty
-          ? null
-          : candidates.firstWhere((e) => e.isNotEmpty, orElse: () => '');
+      // 保序去重：首个可用地址交给播放器，其余留着换 CDN
+      final candidates = <String>[];
+      for (final c in rawCandidates) {
+        if (c.isNotEmpty && !candidates.contains(c)) candidates.add(c);
+      }
+      lastCandidates = candidates;
+      final first = candidates.isEmpty ? null : candidates.first;
       if (first == null || first.isEmpty) {
         completion(null, 0, '');
         return;
@@ -449,6 +457,7 @@ class KugouSigned {
     lastRaw = '';
     lastServedHash = '';
     lastServedBytes = 0;
+    lastCandidates = [];
     var done = false;
 
     void finish(String? url, int br, String type) {
@@ -461,7 +470,8 @@ class KugouSigned {
       }
     }
 
-    void run(String tierHash, String tierQuality, bool free, int aid, void Function() then) {
+    void run(String tierHash, String tierQuality, bool free, int aid, void Function() then,
+        {int attempt = 0}) {
       if (done) return;
       songURL(tierHash, tierQuality, lite: true, freePart: free, albumAudioId: aid,
           completion: (url, br, type) {
@@ -482,10 +492,19 @@ class KugouSigned {
           completion(url, br, type);
           return;
         }
-        // 记录失败/被降级的档位，播放页诊断条直接读 attemptLog。
+        // 网络抖一次就降档，会让同一首这次 Hi-Res、下次 320k：
+        // 同档静默重试一次（260ms 退避）再下探，只在最终失败时记一条。
+        if (attempt == 0) {
+          Future<void>.delayed(const Duration(milliseconds: 260), () {
+            if (done) return;
+            run(tierHash, tierQuality, free, aid, then, attempt: 1);
+          });
+          return;
+        }
+        // 记录失败/被降级的档位，播放页诊断直接读 attemptLog。
         attemptLog += url == null
-            ? '$tierQuality无 '
-            : '$tierQuality被降成${isMp3 ? "MP3" : "FLAC"}${kb > 0 ? "${kb}k" : ""} ';
+            ? '$tierQuality重试后无 '
+            : '$tierQuality重试后仍被降成${isMp3 ? "MP3" : "FLAC"}${kb > 0 ? "${kb}k" : ""} ';
         then();
       });
     }

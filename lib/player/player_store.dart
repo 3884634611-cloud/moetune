@@ -51,6 +51,9 @@ class PlayerStore extends ChangeNotifier {
   AudioQuality quality = _initialQuality();
   String nowPlayingText = '';
   String lastResolveLog = '（还没有播放过）';
+  /// 本次实际播放的地址与 FLAC 头信息，供播放页诊断展示。
+  String lastPlayedUrl = '';
+  String lastFlacInfo = '';
   List<Song> favorites = [];
   List<Song> recent = [];
   PlayMode playMode = PlayMode.sequence;
@@ -376,21 +379,38 @@ class PlayerStore extends ChangeNotifier {
     final song = current;
     if (song == null) return;
     final token = _playToken;
-    try {
-      await player.setAudioSource(AudioSource.uri(Uri.parse(url)));
-      await player.play();
-      handler.pushMediaItem(_mediaItem(song));
-      final hiresHash = song.kugouHiresHash;
-      nowPlayingText = _tierLabel(type, br,
-          servedHash: KugouSigned.lastServedHash, hiresHash: hiresHash);
-      final kb = br > 10000 ? br ~/ 1000 : br;
-      final base = KugouSigned.attemptLog.isEmpty ? '$type ${kb}kbps' : KugouSigned.attemptLog;
-      lastResolveLog = '$base${_qSummary()}';
-      if (_isFlacType(type)) {
-        _refineFlacLabel(url, token, br, hiresHash);
+    // 回包可能带多个 CDN（url + backupUrl）：首个连不上就换下一个，别整首播不了。
+    final candidates = <String>[
+      url,
+      ...KugouSigned.lastCandidates.where((u) => u.isNotEmpty && u != url),
+    ];
+    Object? lastError;
+    var switched = 0;
+    for (final u in candidates) {
+      if (token != _playToken) return;
+      try {
+        await player.setAudioSource(AudioSource.uri(Uri.parse(u)));
+        await player.play();
+        lastPlayedUrl = u;
+        handler.pushMediaItem(_mediaItem(song));
+        final hiresHash = song.kugouHiresHash;
+        nowPlayingText = _tierLabel(type, br,
+            servedHash: KugouSigned.lastServedHash, hiresHash: hiresHash);
+        final kb = br > 10000 ? br ~/ 1000 : br;
+        final base = KugouSigned.attemptLog.isEmpty ? '$type ${kb}kbps' : KugouSigned.attemptLog;
+        lastResolveLog = '$base${switched > 0 ? ' · 换线$switched次 ' : ''}${_qSummary()}';
+        lastError = null;
+        if (_isFlacType(type)) {
+          _refineFlacLabel(u, token, br, hiresHash);
+        }
+        break;
+      } catch (e) {
+        lastError = e;
+        switched++;
       }
-    } catch (e) {
-      errorText = '播放出错：$e';
+    }
+    if (lastError != null) {
+      errorText = '播放出错：$lastError';
     }
     notifyListeners();
   }
@@ -411,10 +431,39 @@ class PlayerStore extends ChangeNotifier {
     }
     final info = await FlacProbe.read(url);
     if (info == null || token != _playToken) return;
+    lastFlacInfo = info.fullText;
     nowPlayingText = _flacSpecLabel(info, br);
     final sep = lastResolveLog.isEmpty ? '' : ' · ';
     lastResolveLog = '$lastResolveLog$sep FLAC ${info.fullText}';
     notifyListeners();
+  }
+
+  /// 播放页「音质诊断」用的整段说明：这次走了哪档、回包 hash 是否等于 hash_high、
+  /// FLAC 真实位深、实际播放地址。掉音质时看这一段就能分清是曲库没有还是请求降级。
+  String get diagnosticText {
+    final song = current;
+    final hires = (song?.kugouHiresHash ?? '').toUpperCase();
+    final served = KugouSigned.lastServedHash;
+    final buf = StringBuffer();
+    buf.writeln('当前显示：${nowPlayingText.isEmpty ? quality.title : nowPlayingText}');
+    buf.writeln('请求档位：${quality.title} · ${quality.detail}');
+    buf.writeln('取址过程：${KugouSigned.attemptLog.isEmpty ? '一次到档（无降级）' : KugouSigned.attemptLog.trim()}');
+    buf.writeln('回包 hash：${served.isEmpty ? '（无）' : served}');
+    if (hires.isNotEmpty) {
+      buf.writeln('hash_high：$hires');
+      buf.writeln(served.isNotEmpty && served == hires
+          ? '判定：回包就是 24bit 那一路 → Hi-Res 成立'
+          : '判定：回包 ≠ hash_high → 这一档被服务端换成了别的版本');
+    } else {
+      buf.writeln('hash_high：（该曲接口没给，只能服务端按曲目族解析）');
+    }
+    if (lastFlacInfo.isNotEmpty) buf.writeln('FLAC 头：$lastFlacInfo');
+    buf.writeln('码率：${KugouSigned.lastServedBytes > 0 ? '${(KugouSigned.lastServedBytes / 1024 / 1024).toStringAsFixed(1)}MB' : '（未知）'}');
+    if (song != null && song.kugouHiresHash == null) {
+      buf.writeln('提示：本曲没有 24bit 版本记录，16bit 就是它的上限。');
+    }
+    buf.writeln('播放地址：${lastPlayedUrl.isEmpty ? '（未播放）' : lastPlayedUrl}');
+    return buf.toString().trimRight();
   }
 
   static bool _isFlacType(String type) {
