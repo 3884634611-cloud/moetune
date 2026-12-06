@@ -370,7 +370,9 @@ class PlayerStore extends ChangeNotifier {
     await player.setAudioSource(AudioSource.file(uri));
     await player.play();
     nowPlayingText = '本地文件';
-    lastResolveLog = '本地文件';
+    lastResolveLog = '本地文件（已下载，不重新取址）';
+    lastFlacInfo = '';
+    lastPlayedUrl = '本地文件：$uri';
     handler.pushMediaItem(_mediaItem(song));
     notifyListeners();
   }
@@ -442,6 +444,7 @@ class PlayerStore extends ChangeNotifier {
   /// FLAC 真实位深、实际播放地址。掉音质时看这一段就能分清是曲库没有还是请求降级。
   String get diagnosticText {
     final song = current;
+    final isHiresShowing = nowPlayingText.toUpperCase().contains('HI-RES');
     final hires = (song?.kugouHiresHash ?? '').toUpperCase();
     final served = KugouSigned.lastServedHash;
     final buf = StringBuffer();
@@ -455,14 +458,18 @@ class PlayerStore extends ChangeNotifier {
           ? '判定：回包就是 24bit 那一路 → Hi-Res 成立'
           : '判定：回包 ≠ hash_high → 这一档被服务端换成了别的版本');
     } else {
-      buf.writeln('hash_high：（该曲接口没给，只能服务端按曲目族解析）');
+      buf.writeln('hash_high：（该曲接口没给，服务端按曲目族解析）');
     }
     if (lastFlacInfo.isNotEmpty) buf.writeln('FLAC 头：$lastFlacInfo');
     buf.writeln('码率：${KugouSigned.lastServedBytes > 0 ? '${(KugouSigned.lastServedBytes / 1024 / 1024).toStringAsFixed(1)}MB' : '（未知）'}');
-    if (song != null && song.kugouHiresHash == null) {
-      buf.writeln('提示：本曲没有 24bit 版本记录，16bit 就是它的上限。');
+    if (hires.isEmpty) {
+      buf.writeln(isHiresShowing
+          ? '提示：接口没给 hash_high，这次 Hi-Res 是靠 FLAC 头位深判定的。'
+          : '提示：接口没给 hash_high；当前不是 Hi-Res，可能是该曲没有 24bit 母带。');
     }
-    buf.writeln('播放地址：${lastPlayedUrl.isEmpty ? '（未播放）' : lastPlayedUrl}');
+    buf.writeln(lastPlayedUrl.isEmpty
+        ? '播放地址：（本次进程没重新取址，可能是恢复播放或本地文件）'
+        : '播放地址：$lastPlayedUrl');
     return buf.toString().trimRight();
   }
 

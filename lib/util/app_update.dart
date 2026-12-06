@@ -13,7 +13,7 @@ const String kUpdateRepo = '3884634611-cloud/moetune';
 
 /// 当前构建号。每次发版必须与 `flutter build apk --build-number N` 的 N 一致；
 /// 调试时可用 `--dart-define=APP_BUILD=2387` 覆盖，模拟"有新版"。
-const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2390);
+const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2391);
 
 /// GitHub 最新 release 接口（公开仓库免 token）。
 const String kUpdateApi =
