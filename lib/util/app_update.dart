@@ -8,11 +8,12 @@ import 'package:path_provider/path_provider.dart';
 
 import '../net/prefs.dart';
 
-/// 更新分发仓库：release 里挂 apk，App 读 `releases/latest` 比对构建号。
+/// 更新分发仓库：release 里挂 apk（安卓）/ ipa（iOS 自签），App 读 `releases/latest` 比对构建号。
 const String kUpdateRepo = '3884634611-cloud/moetune';
 
 /// 当前构建号。每次发版必须与 `flutter build apk --build-number N` 的 N 一致；
-/// 调试时可用 `--dart-define=APP_BUILD=2387` 覆盖，模拟"有新版"。
+/// iOS 侧没有 build-number，构建时用 `--dart-define=APP_BUILD=N` 传入（默认同下）。
+/// 调试时同样可用 `--dart-define=APP_BUILD=2387` 模拟"有新版"。
 const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2392);
 
 /// GitHub 最新 release 接口（公开仓库免 token）。
@@ -29,8 +30,17 @@ class AppRelease {
   final int build;
   final String tag;
   final String notes;
+
+  /// 安卓安装包（apk）；没有就是空串。
   final String apkUrl;
   final int apkSize;
+
+  /// iOS 安装包（ipa）；没有就是空串。侧载不能自动装，只用来判断"这版有没有 iOS 包"。
+  final String ipaUrl;
+  final int ipaSize;
+
+  /// release 网页地址，iOS 上点「去仓库」直接开这个。
+  final String pageUrl;
 
   AppRelease({
     required this.build,
@@ -38,6 +48,9 @@ class AppRelease {
     required this.notes,
     required this.apkUrl,
     required this.apkSize,
+    this.ipaUrl = '',
+    this.ipaSize = 0,
+    this.pageUrl = '',
   });
 }
 
@@ -63,7 +76,10 @@ String _cleanNotes(String raw) {
   return out.join('\n');
 }
 
-/// 拉取最新 release；网络异常 / 没有 apk 资产时返回 null，不抛给调用方。
+/// 拉取最新 release；网络异常时返回 null，不抛给调用方。
+///
+/// 不强制要求有 apk：iOS 只看这条 release 能不能打开仓库页，
+/// 所以只要 tag 能解析出构建号就算有效。
 Future<AppRelease?> fetchLatestRelease() async {
   final dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 8),
@@ -81,23 +97,35 @@ Future<AppRelease?> fetchLatestRelease() async {
     final build = int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
     if (build <= 0) return null;
     final assets = (data['assets'] as List?) ?? const [];
-    String apkUrl = '';
-    var size = 0;
+    var apkUrl = '';
+    var apkSize = 0;
+    var ipaUrl = '';
+    var ipaSize = 0;
     for (final a in assets) {
-      final name = (a['name'] as String?) ?? '';
-      if (name.toLowerCase().endsWith('.apk')) {
-        apkUrl = (a['browser_download_url'] as String?) ?? '';
-        size = (a['size'] as int?) ?? 0;
-        break;
+      final name = ((a['name'] as String?) ?? '').toLowerCase();
+      final url = (a['browser_download_url'] as String?) ?? '';
+      final size = (a['size'] as int?) ?? 0;
+      if (apkUrl.isEmpty && name.endsWith('.apk')) {
+        apkUrl = url;
+        apkSize = size;
+      } else if (ipaUrl.isEmpty && name.endsWith('.ipa')) {
+        ipaUrl = url;
+        ipaSize = size;
       }
     }
-    if (apkUrl.isEmpty) return null;
+    final pageUrl = (data['html_url'] as String?) ?? '';
+    // 安卓必须有 apk 才提示；iOS 只要有仓库页就能引导去下载。
+    if (Platform.isAndroid && apkUrl.isEmpty) return null;
+    if (pageUrl.isEmpty && apkUrl.isEmpty) return null;
     return AppRelease(
       build: build,
       tag: tag,
       notes: ((data['body'] as String?) ?? '').trim(),
       apkUrl: apkUrl,
-      apkSize: size,
+      apkSize: apkSize,
+      ipaUrl: ipaUrl,
+      ipaSize: ipaSize,
+      pageUrl: pageUrl,
     );
   } catch (_) {
     return null;
@@ -167,9 +195,28 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   String? _error;
   String? _apkPath;
 
+  /// iOS 只能侧载：不在 App 内下载安装，改成开浏览器/仓库页。
+  bool get _isIOS => !Platform.isAndroid;
+
   String get _sizeText {
-    final mb = widget.release.apkSize / 1024 / 1024;
+    final bytes = _isIOS ? widget.release.ipaSize : widget.release.apkSize;
+    final mb = bytes / 1024 / 1024;
     return mb <= 0 ? '' : '${mb.toStringAsFixed(1)} MB';
+  }
+
+  Future<void> _openRepo() async {
+    final url = widget.release.pageUrl.isNotEmpty
+        ? widget.release.pageUrl
+        : 'https://github.com/$kUpdateRepo/releases';
+    try {
+      await _sysChannel.invokeMethod('openUrl', url);
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '打不开浏览器：${e.message}');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '打不开浏览器：$e');
+    }
   }
 
   Future<void> _startDownload() async {
@@ -263,9 +310,17 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           ),
           if (_sizeText.isNotEmpty) ...[
             const SizedBox(height: 10),
-            Text('安装包 $_sizeText',
+            Text('${_isIOS ? 'iOS 包' : '安装包'} $_sizeText',
                 style:
                     TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+          ],
+          if (_isIOS) ...[
+            const SizedBox(height: 10),
+            Text(
+              'iOS 装 App 只能侧载，App 内不能自动覆盖安装：\n'
+              '点「去仓库下载」在浏览器里拿最新的 ipa，用 Sideloadly / AltStore 重签后安装即可。',
+              style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+            ),
           ],
           if (_downloading) ...[
             const SizedBox(height: 12),
@@ -289,18 +344,24 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               : () => Navigator.of(context).pop(),
           child: const Text('稍后'),
         ),
-        FilledButton(
-          onPressed: (_downloading || _installing)
-              ? null
-              : (downloaded ? _install : _startDownload),
-          child: Text(_downloading
-              ? '下载 ${(_progress * 100).toStringAsFixed(0)}%'
-              : _installing
-                  ? '安装中'
-                  : downloaded
-                      ? '安装'
-                      : '立即更新'),
-        ),
+        if (_isIOS)
+          FilledButton(
+            onPressed: _openRepo,
+            child: const Text('去仓库下载'),
+          )
+        else
+          FilledButton(
+            onPressed: (_downloading || _installing)
+                ? null
+                : (downloaded ? _install : _startDownload),
+            child: Text(_downloading
+                ? '下载 ${(_progress * 100).toStringAsFixed(0)}%'
+                : _installing
+                    ? '安装中'
+                    : downloaded
+                        ? '安装'
+                        : '立即更新'),
+          ),
       ],
     );
   }
