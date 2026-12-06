@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.content.Intent
 import android.net.Uri
+import android.provider.Settings
 import androidx.core.content.FileProvider
 import java.io.File
 import android.view.WindowManager
@@ -45,6 +46,19 @@ class MainActivity : AudioServiceActivity() {
                         } else {
                             runOnUiThread {
                                 try {
+                                    // Android 8+ 必须由用户给本应用「安装未知应用」权限，
+                                    // 否则 startActivity 会被系统静默拒绝。
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                        !packageManager.canRequestPackageInstalls()
+                                    ) {
+                                        val settings = Intent(
+                                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                            Uri.parse("package:$packageName")
+                                        ).apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+                                        startActivity(settings)
+                                        result.error("need_permission", "请先允许安装未知应用", null)
+                                        return@runOnUiThread
+                                    }
                                     val uri = FileProvider.getUriForFile(
                                         this, "$packageName.fileprovider", File(path)
                                     )

@@ -13,7 +13,7 @@ const String kUpdateRepo = '3884634611-cloud/moetune';
 
 /// 当前构建号。每次发版必须与 `flutter build apk --build-number N` 的 N 一致；
 /// 调试时可用 `--dart-define=APP_BUILD=2387` 覆盖，模拟"有新版"。
-const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2389);
+const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2390);
 
 /// GitHub 最新 release 接口（公开仓库免 token）。
 const String kUpdateApi =
@@ -41,6 +41,28 @@ class AppRelease {
   });
 }
 
+/// Release 正文是 Markdown：只留可读行，去掉 #、**、`、- 这些标记，
+/// 免得更新卡片里出现一堆符号。
+String _cleanNotes(String raw) {
+  final out = <String>[];
+  for (final line in raw.split('\n')) {
+    var l = line.trimRight();
+    l = l.replaceAll(RegExp(r'^#{1,6}\s*'), '');
+    l = l.replaceAll('**', '');
+    l = l.replaceAll('`', '');
+    if (l.startsWith('- ')) l = '· ${l.substring(2)}';
+    if (l.trim().isEmpty) {
+      if (out.isNotEmpty && out.last.isNotEmpty) out.add('');
+      continue;
+    }
+    out.add(l);
+  }
+  while (out.isNotEmpty && out.last.isEmpty) {
+    out.removeLast();
+  }
+  return out.join('\n');
+}
+
 /// 拉取最新 release；网络异常 / 没有 apk 资产时返回 null，不抛给调用方。
 Future<AppRelease?> fetchLatestRelease() async {
   final dio = Dio(BaseOptions(
@@ -60,7 +82,7 @@ Future<AppRelease?> fetchLatestRelease() async {
     if (build <= 0) return null;
     final assets = (data['assets'] as List?) ?? const [];
     String apkUrl = '';
-    int size = 0;
+    var size = 0;
     for (final a in assets) {
       final name = (a['name'] as String?) ?? '';
       if (name.toLowerCase().endsWith('.apk')) {
@@ -89,7 +111,12 @@ Future<void> autoCheckUpdate(BuildContext context) async {
   final last = Prefs.getInt('update.lastCheck');
   final now = DateTime.now().millisecondsSinceEpoch;
   if (last > 0 && now - last < _checkIntervalMs) return;
-  final release = await fetchLatestRelease();
+  var release = await fetchLatestRelease();
+  if (release == null) {
+    // 冷启动瞬间网络常常还没就绪，6 秒后再试一次；仍不通就等下次启动。
+    await Future<void>.delayed(const Duration(seconds: 6));
+    release = await fetchLatestRelease();
+  }
   if (release == null) return;
   await Prefs.putInt('update.lastCheck', now);
   if (release.build <= kAppBuild) return;
@@ -135,8 +162,10 @@ class _UpdateDialog extends StatefulWidget {
 
 class _UpdateDialogState extends State<_UpdateDialog> {
   bool _downloading = false;
+  bool _installing = false;
   double _progress = 0;
   String? _error;
+  String? _apkPath;
 
   String get _sizeText {
     final mb = widget.release.apkSize / 1024 / 1024;
@@ -168,10 +197,9 @@ class _UpdateDialogState extends State<_UpdateDialog> {
         },
       );
       if (!mounted) return;
-      // 下载完直接拉起系统安装器；有的 ROM 需要在设置里允许本应用安装未知应用。
-      await _sysChannel.invokeMethod('installApk', path);
-      if (!mounted) return;
-      Navigator.of(context).pop();
+      _apkPath = path;
+      setState(() => _downloading = false);
+      await _install();
     } catch (e) {
       if (!mounted) return;
       setState(() {
@@ -183,50 +211,95 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     }
   }
 
+  Future<void> _install() async {
+    final path = _apkPath;
+    if (path == null) return;
+    setState(() {
+      _installing = true;
+      _error = null;
+    });
+    try {
+      await _sysChannel.invokeMethod('installApk', path);
+      if (!mounted) return;
+      setState(() => _installing = false);
+      Navigator.of(context).pop();
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _error = e.code == 'need_permission'
+            ? '包已下载好，但系统还不允许本应用安装应用。\n'
+                '已跳到设置页，把「允许安装未知应用」打开后回来点「安装」。'
+            : '调起安装失败：${e.message}';
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _installing = false;
+        _error = '调起安装失败：$e';
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final r = widget.release;
-    final notes = r.notes.isEmpty ? '（该版本未填写更新说明）' : r.notes;
+    final notes = _cleanNotes(r.notes);
+    final downloaded = _apkPath != null;
     return AlertDialog(
       title: Text('发现新版本 v${r.build}'),
-      content: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Text(notes,
-                style: const TextStyle(fontSize: 13, height: 1.5)),
-            if (_sizeText.isNotEmpty) ...[
-              const SizedBox(height: 10),
-              Text('安装包 $_sizeText',
-                  style: TextStyle(
-                      fontSize: 12, color: Theme.of(context).hintColor)),
-            ],
-            if (_downloading) ...[
-              const SizedBox(height: 14),
-              LinearProgressIndicator(
-                  value: _progress == 0 ? null : _progress),
-              const SizedBox(height: 6),
-              Text('下载中 ${(_progress * 100).toStringAsFixed(0)}%',
-                  style: const TextStyle(fontSize: 12)),
-            ],
-            if (_error != null) ...[
-              const SizedBox(height: 12),
-              Text(_error!,
-                  style: TextStyle(
-                      fontSize: 12, color: Theme.of(context).colorScheme.error)),
-            ],
+      content: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 320),
+            child: SingleChildScrollView(
+              child: Text(
+                notes.isEmpty ? '（该版本未填写更新说明）' : notes,
+                style: const TextStyle(fontSize: 13, height: 1.5),
+              ),
+            ),
+          ),
+          if (_sizeText.isNotEmpty) ...[
+            const SizedBox(height: 10),
+            Text('安装包 $_sizeText',
+                style:
+                    TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
           ],
-        ),
+          if (_downloading) ...[
+            const SizedBox(height: 12),
+            LinearProgressIndicator(value: _progress == 0 ? null : _progress),
+            const SizedBox(height: 6),
+            Text('下载中 ${(_progress * 100).toStringAsFixed(0)}%',
+                style: const TextStyle(fontSize: 12)),
+          ],
+          if (_error != null) ...[
+            const SizedBox(height: 12),
+            Text(_error!,
+                style: TextStyle(
+                    fontSize: 12, color: Theme.of(context).colorScheme.error)),
+          ],
+        ],
       ),
       actions: [
         TextButton(
-          onPressed: _downloading ? null : () => Navigator.of(context).pop(),
+          onPressed: (_downloading || _installing)
+              ? null
+              : () => Navigator.of(context).pop(),
           child: const Text('稍后'),
         ),
         FilledButton(
-          onPressed: _downloading ? null : _startDownload,
-          child: Text(_downloading ? '下载中' : '立即更新'),
+          onPressed: (_downloading || _installing)
+              ? null
+              : (downloaded ? _install : _startDownload),
+          child: Text(_downloading
+              ? '下载 ${(_progress * 100).toStringAsFixed(0)}%'
+              : _installing
+                  ? '安装中'
+                  : downloaded
+                      ? '安装'
+                      : '立即更新'),
         ),
       ],
     );
