@@ -50,6 +50,54 @@ class PlayerStore extends ChangeNotifier {
   String currentLyricText = '';
   AudioQuality quality = _initialQuality();
   String nowPlayingText = '';
+  /// 每首曲子「实测播到哪一档」的记录（曲目 hash → 标签）。
+  /// 切歌后这一行仍显示它当时真正的档位；否则会退回请求档位（Hi-Res），
+  /// 用户看到同一首从「无损 16bit」变回「Hi-Res」，像是掉音质。
+  final Map<String, String> _labelCache = {};
+  bool _labelsLoaded = false;
+  static const String _kLabels = 'play.label';
+  static String _songKey(Song s) =>
+      (s.kugouHash != null && s.kugouHash!.isNotEmpty) ? s.kugouHash! : '${s.name}|${s.artist}';
+
+  /// 上次启动记下的标签（按曲目 hash）。读失败就算了，标签只是展示用。
+  void _ensureLabels() {
+    if (_labelsLoaded) return;
+    _labelsLoaded = true;
+    try {
+      final raw = Prefs.getString(_kLabels);
+      if (raw.isEmpty) return;
+      final m = jsonDecode(raw);
+      if (m is Map) {
+        m.forEach((k, v) {
+          if (k is String && v is String && v.isNotEmpty) _labelCache[k] = v;
+        });
+      }
+    } catch (_) {}
+  }
+
+  /// 列表行用：没有实测记录就返回空，让这一行不挂档位标签（不知道就别写死 Hi-Res）。
+  String labelFor(Song s) {
+    _ensureLabels();
+    return _labelCache[_songKey(s)] ?? '';
+  }
+
+  void _setNowPlaying(String text) {
+    nowPlayingText = text;
+    final s = current;
+    if (s == null || text.isEmpty) return;
+    _ensureLabels();
+    _labelCache[_songKey(s)] = text;
+    // 只留最近 300 条，避免 prefs 越写越大。
+    if (_labelCache.length > 300) {
+      final keys = _labelCache.keys.take(_labelCache.length - 300).toList();
+      for (final k in keys) {
+        _labelCache.remove(k);
+      }
+    }
+    try {
+      Prefs.putString(_kLabels, jsonEncode(_labelCache));
+    } catch (_) {}
+  }
   String lastResolveLog = '（还没有播放过）';
   /// 本次实际播放的地址与 FLAC 头信息，供播放页诊断展示。
   String lastPlayedUrl = '';
@@ -369,7 +417,7 @@ class PlayerStore extends ChangeNotifier {
     if (song == null) return;
     await player.setAudioSource(AudioSource.file(uri));
     await player.play();
-    nowPlayingText = '本地文件';
+    _setNowPlaying('本地文件');
     lastResolveLog = '本地文件（已下载，不重新取址）';
     lastFlacInfo = '';
     lastPlayedUrl = '本地文件：$uri';
@@ -396,8 +444,8 @@ class PlayerStore extends ChangeNotifier {
         lastPlayedUrl = u;
         handler.pushMediaItem(_mediaItem(song));
         final hiresHash = song.kugouHiresHash;
-        nowPlayingText = _tierLabel(type, br,
-            servedHash: KugouSigned.lastServedHash, hiresHash: hiresHash);
+        _setNowPlaying(_tierLabel(type, br,
+            servedHash: KugouSigned.lastServedHash, hiresHash: hiresHash));
         final kb = br > 10000 ? br ~/ 1000 : br;
         final base = KugouSigned.attemptLog.isEmpty ? '$type ${kb}kbps' : KugouSigned.attemptLog;
         lastResolveLog = '$base${switched > 0 ? ' · 换线$switched次 ' : ''}${_qSummary()}';
@@ -434,7 +482,7 @@ class PlayerStore extends ChangeNotifier {
     final info = await FlacProbe.read(url);
     if (info == null || token != _playToken) return;
     lastFlacInfo = info.fullText;
-    nowPlayingText = _flacSpecLabel(info, br);
+    _setNowPlaying(_flacSpecLabel(info, br));
     final sep = lastResolveLog.isEmpty ? '' : ' · ';
     lastResolveLog = '$lastResolveLog$sep FLAC ${info.fullText}';
     notifyListeners();

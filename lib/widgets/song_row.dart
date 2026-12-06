@@ -25,10 +25,12 @@ class SongRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = context.watch<AppTheme>();
     final store = context.watch<PlayerStore>();
-    // 当前曲显示实际取到的品质，其余行显示所选档位；不再展示音源平台名。
+    // 只显示「这首实测播到的档位」：当前曲取实时值，其余行取缓存记录。
+    // 没有记录就不挂标签——以前统一写死所选档位（Hi-Res），
+    // 切歌后标签从「无损 16bit」跳回「Hi-Res」，看着就像掉音质。
     final qualityLabel = isCurrent && store.nowPlayingText.isNotEmpty
         ? store.nowPlayingText
-        : store.quality.title;
+        : store.labelFor(song);
     return InkWell(
       onTap: onTap,
       child: Container(
@@ -72,18 +74,20 @@ class SongRow extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                      const SizedBox(width: 5),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: theme.primary.withValues(alpha: 0.08),
-                          borderRadius: BorderRadius.circular(3),
+                      if (qualityLabel.isNotEmpty) ...[
+                        const SizedBox(width: 5),
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                          decoration: BoxDecoration(
+                            color: theme.primary.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(3),
+                          ),
+                          child: Text(
+                            qualityLabel,
+                            style: TextStyle(fontSize: 9, color: theme.primary),
+                          ),
                         ),
-                        child: Text(
-                          qualityLabel,
-                          style: TextStyle(fontSize: 9, color: theme.primary),
-                        ),
-                      ),
+                      ],
                     ],
                   ),
                   const SizedBox(height: 3),

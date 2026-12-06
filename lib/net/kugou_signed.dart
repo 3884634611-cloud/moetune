@@ -492,19 +492,21 @@ class KugouSigned {
           completion(url, br, type);
           return;
         }
-        // 网络抖一次就降档，会让同一首这次 Hi-Res、下次 320k：
-        // 同档静默重试一次（260ms 退避）再下探，只在最终失败时记一条。
-        if (attempt == 0) {
+        // 两种失败要分开对待：
+        // ① url == null：多半是网络抖/超时，同一档静默重试一次（260ms 退避）值得；
+        // ② 回包正常但被降档：服务端就是没有这一档（实测无 24bit 母带的曲子
+        //    quality=high 稳定回 320k MP3），重试只会白等一次并拖慢起播，直接下探。
+        if (url == null && attempt == 0) {
           Future<void>.delayed(const Duration(milliseconds: 260), () {
             if (done) return;
             run(tierHash, tierQuality, free, aid, then, attempt: 1);
           });
           return;
         }
-        // 记录失败/被降级的档位，播放页诊断直接读 attemptLog。
+        // 记录失败/降档的档位，播放页诊断直接读 attemptLog。
         attemptLog += url == null
-            ? '$tierQuality重试后无 '
-            : '$tierQuality重试后仍被降成${isMp3 ? "MP3" : "FLAC"}${kb > 0 ? "${kb}k" : ""} ';
+            ? (attempt == 0 ? '$tierQuality无 ' : '$tierQuality重试后无 ')
+            : '$tierQuality无该档·回${isMp3 ? "MP3" : "FLAC"}${kb > 0 ? "${kb}k" : ""} ';
         then();
       });
     }
