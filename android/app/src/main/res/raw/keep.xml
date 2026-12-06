@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/audio_service_stop, @drawable/audio_service_pause, @drawable/audio_service_play_arrow, @drawable/audio_service_skip_next, @drawable/audio_service_skip_previous, @drawable/audio_service_fast_forward, @drawable/audio_service_fast_rewind, @drawable/ic_action_favorite, @drawable/ic_action_favorite_border, @drawable/ic_action_repeat, @drawable/ic_action_repeat_one, @drawable/ic_action_shuffle, @drawable/ic_stat_notification" />

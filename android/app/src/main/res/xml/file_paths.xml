@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 更新包下载到 getTemporaryDirectory()（Android 即 cache 目录），安装时经 FileProvider 共享 -->
+    <cache-path name="cache" path="." />
+    <external-cache-path name="ext_cache" path="." />
+</paths>
