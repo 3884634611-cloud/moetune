@@ -16,6 +16,9 @@ class Song {
   final int albumAudioId;
   final int mixSongId;
   final int fileId;
+
+  /// 网易云歌曲 id（sourceName == 'netease' 时有效）。
+  final int neteaseId;
   final String sourceName;
 
   const Song({
@@ -32,8 +35,11 @@ class Song {
     this.albumAudioId = 0,
     this.mixSongId = 0,
     this.fileId = 0,
+    this.neteaseId = 0,
     this.sourceName = 'kugou',
   });
+
+  bool get isNetease => sourceName == 'netease' || neteaseId > 0;
 
   String get durationText {
     if (durationMs <= 0) return '--:--';
@@ -57,6 +63,7 @@ class Song {
         'albumAudioId': albumAudioId,
         'mixSongId': mixSongId,
         'fileId': fileId,
+        'neteaseId': neteaseId,
         'sourceName': sourceName,
       };
 
@@ -76,6 +83,7 @@ class Song {
         albumAudioId: _asInt(j['albumAudioId']),
         mixSongId: _asInt(j['mixSongId']),
         fileId: _asInt(j['fileId']),
+        neteaseId: _asInt(j['neteaseId']),
         sourceName: (j['sourceName'] as String?) ?? 'kugou',
       );
 
@@ -96,12 +104,16 @@ class Playlist {
   final String cover;
   final int count;
 
+  /// 歌单来源：kugou / netease（决定详情页用哪个接口取曲目）。
+  final String sourceName;
+
   const Playlist({
     required this.id,
     required this.gid,
     required this.name,
     required this.cover,
     required this.count,
+    this.sourceName = 'kugou',
   });
 
   Map<String, dynamic> toJson() => {
@@ -110,6 +122,7 @@ class Playlist {
         'name': name,
         'cover': cover,
         'count': count,
+        'sourceName': sourceName,
       };
 
   factory Playlist.fromJson(Map<String, dynamic> j) => Playlist(
@@ -118,6 +131,7 @@ class Playlist {
         name: (j['name'] as String?) ?? '',
         cover: (j['cover'] as String?) ?? '',
         count: Song._asInt(j['count']),
+        sourceName: (j['sourceName'] as String?) ?? 'kugou',
       );
 }
 

@@ -334,3 +334,146 @@ class QualityGrid extends StatelessWidget {
     );
   }
 }
+
+/// 音质设置卡：把「播放音质」和「下载音质」合并成两条紧凑分段按钮，避免两个相同网格重复占屏。
+class QualitySettingsCard extends StatelessWidget {
+  final AudioQuality playSelection;
+  final AudioQuality downloadSelection;
+  final void Function(AudioQuality) onPlaySelect;
+  final void Function(AudioQuality) onDownloadSelect;
+  const QualitySettingsCard({
+    super.key,
+    required this.playSelection,
+    required this.downloadSelection,
+    required this.onPlaySelect,
+    required this.onDownloadSelect,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = context.watch<AppTheme>();
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 11, 12, 9),
+        decoration: BoxDecoration(
+          color: theme.card,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: theme.border),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _qualityRow(
+              theme,
+              label: '播放',
+              hint: '在线试听',
+              selection: playSelection,
+              onPick: onPlaySelect,
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 9),
+              child: Divider(height: 1, color: theme.border),
+            ),
+            _qualityRow(
+              theme,
+              label: '下载',
+              hint: '保存本地',
+              selection: downloadSelection,
+              onPick: onDownloadSelect,
+            ),
+            const SizedBox(height: 8),
+            Text(
+              '播放 ${playSelection.title} · ${playSelection.detail} ${playSelection.format}　｜　下载 ${downloadSelection.title} · ${downloadSelection.detail} ${downloadSelection.format}',
+              style: TextStyle(fontSize: 10, color: theme.textFaint),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _qualityRow(
+    AppTheme theme, {
+    required String label,
+    required String hint,
+    required AudioQuality selection,
+    required void Function(AudioQuality) onPick,
+  }) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 38,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label,
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: theme.text)),
+              const SizedBox(height: 1),
+              Text(hint, style: TextStyle(fontSize: 9, color: theme.textFaint)),
+            ],
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Row(
+            children: [
+              for (final q in AudioQuality.values)
+                Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.only(
+                      left: q == AudioQuality.values.first ? 0 : 4,
+                      right: q == AudioQuality.values.last ? 0 : 4,
+                    ),
+                    child: GestureDetector(
+                      onTap: () => onPick(q),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 2),
+                        decoration: BoxDecoration(
+                          color: selection == q ? theme.primary : theme.bg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: selection == q ? theme.primary : theme.border,
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              q.title,
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: selection == q ? Colors.white : theme.text,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              '${q.detail} · ${q.format}',
+                              style: TextStyle(
+                                fontSize: 8,
+                                fontWeight: FontWeight.w500,
+                                color: selection == q
+                                    ? Colors.white.withValues(alpha: 0.85)
+                                    : theme.textMuted.withValues(alpha: 0.75),
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}

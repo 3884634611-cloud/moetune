@@ -3,6 +3,9 @@ import 'package:provider/provider.dart';
 
 import '../models/song.dart';
 import '../net/kugou_api.dart';
+import '../net/netease_api.dart';
+import '../net/netease_auth.dart';
+import '../player/download_store.dart';
 import '../player/player_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
@@ -30,7 +33,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   }
 
   Future<void> _load() async {
-    final list = await KugouAPI.playlistTracks(widget.playlist.gid);
+    final pl = widget.playlist;
+    final list = pl.sourceName == 'netease'
+        ? await NeteaseAPI.playlistSongs(pl.id, limit: 100, cookie: NeteaseAuth.I.cookie)
+        : await KugouAPI.playlistTracks(pl.gid);
     if (!mounted) return;
     setState(() {
       _songs = list;
@@ -42,6 +48,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
   Widget build(BuildContext context) {
     final theme = context.watch<AppTheme>();
     final store = context.read<PlayerStore>();
+    final download = context.watch<DownloadStore>();
     final pl = widget.playlist;
 
     return Scaffold(
@@ -103,10 +110,55 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                     ],
                   ),
                 ),
+                if (_songs.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Row(
+                      children: [
+                        GestureDetector(
+                          onTap: () {
+                            download.downloadBatch(_songs);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('已加入批量下载（${download.quality.title}）· 可在音乐库查看进度'),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          },
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.download_outlined, size: 15, color: theme.primary),
+                              const SizedBox(width: 4),
+                              Text(
+                                '批量下载本歌单（${_songs.length} 首）',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.primary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        if (download.batchRunning)
+                          Expanded(
+                            child: Text(
+                              '${download.batchText}',
+                              style: TextStyle(fontSize: 10, color: theme.textMuted),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 if (_loading)
                   const LoadingBlock()
                 else if (_songs.isEmpty)
-                  EmptyBlock(text: '这个歌单暂时没有可播曲目', detail: KugouAPI.lastPlaylistError)
+                  EmptyBlock(
+                    text: '这个歌单暂时没有可播曲目',
+                    detail: widget.playlist.sourceName == 'netease'
+                        ? NeteaseAPI.lastListError
+                        : KugouAPI.lastPlaylistError,
+                  )
                 else
                   SongList(songs: _songs, onPlay: (i) => store.play(_songs, i)),
                 const MiniPlayerSpacer(),

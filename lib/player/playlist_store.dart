@@ -98,10 +98,11 @@ class PlaylistStore extends ChangeNotifier {
   /// 退出登录时重置云端拉取标记，下次登录重新同步；本地缓存歌单保留为离线可见。
   void resetCloudSync() => _cloudLoaded = false;
 
-  String _key(Song song) =>
-      (song.kugouHash?.toLowerCase().isNotEmpty ?? false)
+  String _key(Song song) => song.isNetease
+      ? 'netease:${song.neteaseId > 0 ? song.neteaseId : song.id}'
+      : ((song.kugouHash?.toLowerCase().isNotEmpty ?? false)
           ? song.kugouHash!.toLowerCase()
-          : song.id.toString();
+          : song.id.toString());
 
   LocalPlaylist? byId(String id) {
     for (final p in playlists) {

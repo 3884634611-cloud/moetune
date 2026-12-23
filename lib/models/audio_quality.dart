@@ -43,6 +43,18 @@ enum AudioQuality {
 
   bool get wantsLossless => this == AudioQuality.flac || this == AudioQuality.hires;
 
+  /// 网易云 `/api/song/enhance/player/url/v1` 的 level 值。
+  /// Hi-Res 档直接请求 jymaster（超清母带）：服务端会按账号权益自动降到最高可用档，
+  /// 实际返回的档位以回包 `level` 字段为准。
+  String get neteaseLevel => switch (this) {
+        AudioQuality.standard => 'standard',
+        AudioQuality.high => 'exhigh',
+        AudioQuality.flac => 'lossless',
+        AudioQuality.hires => 'jymaster',
+      };
+
+  String get neteaseEncodeType => wantsLossless ? 'flac' : 'mp3';
+
   String get note => switch (this) {
         AudioQuality.standard => '128kbps MP3，省流量',
         AudioQuality.high => '320kbps MP3，接近 CD 细节',

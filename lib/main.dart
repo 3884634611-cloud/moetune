@@ -7,6 +7,8 @@ import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
 import 'net/kugou_auth.dart';
+import 'net/kugou_daily.dart';
+import 'net/netease_auth.dart';
 import 'net/prefs.dart';
 import 'pages/home_page.dart';
 import 'player/audio_handler.dart';
@@ -20,6 +22,8 @@ Future<void> main() async {
   await Prefs.init();
   await _requestNotificationPermission();
   KugouAuth.init();
+  KugouDaily.I.init();
+  NeteaseAuth.init();
   final handler = await AudioService.init(
     builder: () => MoeTuneAudioHandler(),
     config: const AudioServiceConfig(

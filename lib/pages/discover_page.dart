@@ -1,18 +1,28 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/app_source.dart';
 import '../models/song.dart';
 import '../net/kugou_api.dart';
+import '../net/netease_api.dart';
+import '../net/netease_auth.dart';
 import '../player/player_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/mini_player.dart';
 
-const List<(int, String)> _topLists = [
+const List<(int, String)> _topListsKugou = [
   (8888, 'TOP500'),
   (6666, '飙升榜'),
   (74534, '新歌榜'),
   (31308, '内地榜'),
+];
+
+const List<(int, String)> _topListsNetease = [
+  (3778678, '热歌榜'),
+  (3779629, '新歌榜'),
+  (19723756, '飙升榜'),
+  (2884035, '原创榜'),
 ];
 
 /// 发现页：双入口 + 榜单切换 + 榜单曲目，对齐安卓 `ui/DiscoverScreen.kt`。
@@ -29,6 +39,10 @@ class _DiscoverPageState extends State<DiscoverPage> {
   int _activeTop = 0;
   List<Song> _songs = [];
   bool _loading = true;
+  AppSource _source = AppSource.kugou;
+
+  List<(int, String)> get _topLists =>
+      _source == AppSource.netease ? _topListsNetease : _topListsKugou;
 
   @override
   void initState() {
@@ -38,7 +52,11 @@ class _DiscoverPageState extends State<DiscoverPage> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final list = await KugouAPI.rankSongs(_topLists[_activeTop].$1);
+    final id = _topLists[_activeTop].$1;
+    final src = context.read<PlayerStore>().source;
+    final list = src == AppSource.netease
+        ? await NeteaseAPI.playlistSongs(id, limit: 100, cookie: NeteaseAuth.I.cookie)
+        : await KugouAPI.rankSongs(id);
     if (!mounted) return;
     setState(() {
       _songs = list;
@@ -49,7 +67,17 @@ class _DiscoverPageState extends State<DiscoverPage> {
   @override
   Widget build(BuildContext context) {
     final theme = context.watch<AppTheme>();
-    final store = context.read<PlayerStore>();
+    final store = context.watch<PlayerStore>();
+    final currentSource = context.watch<PlayerStore>().source;
+    if (currentSource != _source) {
+      _source = currentSource;
+      if (_source == AppSource.netease && _activeTop >= _topListsNetease.length) {
+        _activeTop = 0;
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _load();
+      });
+    }
 
     return SingleChildScrollView(
       child: Column(

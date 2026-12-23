@@ -357,7 +357,8 @@ public class AudioService extends MediaBrowserServiceCompat {
     @Override
     public int onStartCommand(final Intent intent, int flags, int startId) {
         MediaButtonReceiver.handleIntent(mediaSession, intent);
-        return START_NOT_STICKY;
+        // 被系统回收后由系统拉起重建（原为 START_NOT_STICKY，回收后播放直接断掉）。
+        return START_STICKY;
     }
 
     public void stop() {
@@ -774,6 +775,8 @@ public class AudioService extends MediaBrowserServiceCompat {
     }
 
     private void exitPlayingState() {
+        // 暂停后即使保留前台通知，也释放唤醒锁，避免长时间持有 WakeLock 被 ROM 判成后台异常耗电。
+        releaseWakeLock();
         if (config.androidStopForegroundOnPause) {
             exitForegroundState();
         }

@@ -6,10 +6,13 @@ import 'package:audio_service/audio_service.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 
+import '../models/app_source.dart';
 import '../models/audio_quality.dart';
 import '../models/song.dart';
 import '../net/kugou_api.dart';
 import '../net/kugou_favorites.dart';
+import '../net/netease_api.dart';
+import '../net/netease_auth.dart';
 import 'playlist_store.dart';
 import '../net/flac_probe.dart';
 import '../net/kugou_signed.dart';
@@ -56,8 +59,11 @@ class PlayerStore extends ChangeNotifier {
   final Map<String, String> _labelCache = {};
   bool _labelsLoaded = false;
   static const String _kLabels = 'play.label';
-  static String _songKey(Song s) =>
-      (s.kugouHash != null && s.kugouHash!.isNotEmpty) ? s.kugouHash! : '${s.name}|${s.artist}';
+  static String _songKey(Song s) => s.isNetease
+      ? 'netease:${s.neteaseId > 0 ? s.neteaseId : s.id}'
+      : ((s.kugouHash != null && s.kugouHash!.isNotEmpty)
+          ? s.kugouHash!
+          : '${s.name}|${s.artist}');
 
   /// 上次启动记下的标签（按曲目 hash）。读失败就算了，标签只是展示用。
   void _ensureLabels() {
@@ -102,6 +108,19 @@ class PlayerStore extends ChangeNotifier {
   /// 本次实际播放的地址与 FLAC 头信息，供播放页诊断展示。
   String lastPlayedUrl = '';
   String lastFlacInfo = '';
+  /// 本次取址是否来自网易云（诊断文案与标签用）。
+  bool lastResolveNetease = false;
+
+  static const String _kSource = 'app.source';
+  AppSource source = AppSource.kugou;
+  static AppSource _loadSource() =>
+      AppSource.fromName(Prefs.getString(_kSource));
+  void selectSource(AppSource s) {
+    if (source == s) return;
+    source = s;
+    Prefs.putString(_kSource, s.name);
+    notifyListeners();
+  }
   List<Song> favorites = [];
   List<Song> recent = [];
   PlayMode playMode = PlayMode.sequence;
@@ -119,6 +138,7 @@ class PlayerStore extends ChangeNotifier {
   PlayerStore({required this.handler, DownloadStore? download, PlaylistStore? playlists})
       : _download = download,
         _playlists = playlists {
+    source = _loadSource();
     handler.onPlay = () => player.play();
     handler.onPause = () => player.pause();
     handler.onNext = () async => next();
@@ -245,10 +265,11 @@ class PlayerStore extends ChangeNotifier {
 
   // MARK: - 收藏 / 最近播放（本地内存；云端双向同步后续接入）
 
-  String _hashKey(Song song) =>
-      (song.kugouHash?.toLowerCase().isNotEmpty ?? false)
+  String _hashKey(Song song) => song.isNetease
+      ? 'netease:${song.neteaseId > 0 ? song.neteaseId : song.id}'
+      : ((song.kugouHash?.toLowerCase().isNotEmpty ?? false)
           ? song.kugouHash!.toLowerCase()
-          : song.id.toString();
+          : song.id.toString());
 
   bool isFavorite(Song song) => favorites.any((f) => _hashKey(f) == _hashKey(song));
 
@@ -261,6 +282,8 @@ class PlayerStore extends ChangeNotifier {
     _persistFavorites();
     handler.setFavorite(!existed);
     notifyListeners();
+    // 网易云曲目只落本地收藏，不写酷狗「我喜欢」云端。
+    if (song.isNetease) return !existed;
     // 本地收藏与「我喜欢」歌单同源，点爱心即刻镜像（未登录时云端写入本就跳过）。
     _playlists?.mirrorLikeSong(song, added: !existed);
     if (!existed) {
@@ -372,11 +395,23 @@ class PlayerStore extends ChangeNotifier {
     _seekTarget = null;
     duration = 0.0;
     nowPlayingText = '';
+    lastFlacInfo = '';
+    lastResolveNetease = false;
 
     final local = _localUri(song);
     if (local != null) {
       _playFile(local);
       _loadLocalLyric(song, token);
+      return;
+    }
+
+    // 网易云歌曲：直接走网易云取址与歌词。
+    if (song.isNetease) {
+      lastResolveNetease = true;
+      lastResolveLog = '网易云解析中…';
+      notifyListeners();
+      _resolveNetease(song, token);
+      _loadLyric(song, token);
       return;
     }
 
@@ -386,9 +421,26 @@ class PlayerStore extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    lastResolveLog = '解析中…';
-    notifyListeners();
 
+    // 自动音源：无损/Hi-Res 档位先让网易云按歌名+歌手匹配补档，
+    // 网易云给不到目标档位（例如没有 24bit 或未登录）再回退酷狗。
+    if (source == AppSource.auto &&
+        quality.wantsLossless &&
+        NeteaseAuth.I.loggedIn) {
+      lastResolveLog = '解析中…（自动音源）';
+      notifyListeners();
+      _tryNeteaseAuto(song, token, hash);
+    } else {
+      lastResolveLog = '解析中…';
+      notifyListeners();
+      _resolveKugou(song, token, hash);
+    }
+    _loadLyric(song, token);
+  }
+
+  /// 原有酷狗取址链（v15 修复后的降档重试全部保留）。
+  void _resolveKugou(Song song, int token, String hash) {
+    lastResolveNetease = false;
     KugouSigned.bestURL(
       hash,
       flacHash: song.kugouFlacHash,
@@ -403,13 +455,130 @@ class PlayerStore extends ChangeNotifier {
         } else {
           final raw = KugouSigned.lastRaw;
           final cut = raw.length < 80 ? raw.length : 80;
-          errorText = '解析失败：${raw.substring(0, cut)}';
+          final reason = KugouSigned.lastFailReason;
+          errorText = reason.isNotEmpty
+              ? '酷狗无法播放：$reason'
+              : '解析失败：${raw.substring(0, cut)}';
           lastResolveLog = '${KugouSigned.attemptLog}${_qSummary()}';
           notifyListeners();
         }
       },
     );
-    _loadLyric(song, token);
+  }
+
+  /// 自动补档：匹配网易云版本并请求目标档位；只有拿到 >= 目标档位才采用，
+  /// 否则回退酷狗，避免用网易云的 16bit 换掉酷狗的 24bit。
+  Future<void> _tryNeteaseAuto(Song song, int token, String hash) async {
+    NeteaseAPI.attemptLog = '';
+    final match = await NeteaseAPI.matchSong(
+      song.name,
+      song.artist,
+      cookie: NeteaseAuth.I.cookie,
+    );
+    if (token != _playToken) return;
+    if (match != null) {
+      final r = await NeteaseAPI.bestURL(
+        match,
+        quality,
+        cookie: NeteaseAuth.I.cookie,
+      );
+      if (token != _playToken) return;
+      final ok = quality == AudioQuality.hires
+          ? (r.level == 'jymaster' || r.level == 'hires' || r.level == 'sky')
+          : (r.level == 'jymaster' ||
+              r.level == 'hires' ||
+              r.level == 'lossless' ||
+              r.level == 'sky');
+      if (r.url != null && r.code == 200 && ok && !r.trial) {
+        await _playNetease(song, r, token, autoMatched: match);
+        return;
+      }
+    }
+    if (token != _playToken) return;
+    lastResolveLog = '解析中…';
+    notifyListeners();
+    _resolveKugou(song, token, hash);
+  }
+
+  Future<void> _resolveNetease(Song song, int token) async {
+    NeteaseAPI.attemptLog = '';
+    final r = await NeteaseAPI.bestURL(
+      song,
+      quality,
+      cookie: NeteaseAuth.I.cookie,
+    );
+    if (token != _playToken) return;
+    if (r.url == null || r.code != 200) {
+      errorText = NeteaseAuth.I.loggedIn
+          ? '网易云无可用地址（${NeteaseAPI.attemptLog.trim()}）'
+          : '网易云未登录或权益不足，请到「音乐库 → 网易云账号」登录';
+      lastResolveLog = '网易云：${NeteaseAPI.attemptLog.isEmpty ? '无地址' : NeteaseAPI.attemptLog.trim()}';
+      notifyListeners();
+      return;
+    }
+    await _playNetease(song, r, token);
+  }
+
+  String _neteaseTierName(NeteaseUrlResult r) {
+    switch (r.level) {
+      case 'jymaster':
+        return '母带';
+      case 'hires':
+        return 'Hi-Res';
+      case 'lossless':
+        return '无损';
+      case 'exhigh':
+        return '极高';
+      case 'higher':
+        return '高';
+      case 'standard':
+        return '标准';
+    }
+    if (r.isFlac) return '无损';
+    final kb = r.br > 10000 ? r.br ~/ 1000 : r.br;
+    if (kb >= 300) return '极高';
+    if (kb >= 180) return '高';
+    return '标准';
+  }
+
+  Future<void> _playNetease(Song song, NeteaseUrlResult r, int token,
+      {Song? autoMatched}) async {
+    final url = r.url;
+    if (url == null) return;
+    lastResolveNetease = true;
+    try {
+      await player.setAudioSource(AudioSource.uri(Uri.parse(url)));
+      await player.play();
+      lastPlayedUrl = url;
+      handler.pushMediaItem(_mediaItem(song));
+      final base = _neteaseTierName(r);
+      final kb = r.br > 10000 ? r.br ~/ 1000 : r.br;
+      _setNowPlaying(kb > 0 ? '$base ${kb}k' : base);
+      final mode = autoMatched != null ? '自动补档·网易云' : '网易云';
+      final log = NeteaseAPI.attemptLog.trim();
+      lastResolveLog =
+          '$mode ${r.level}${kb > 0 ? ' ${kb}k' : ''}${log.isEmpty ? '' : ' · $log'}';
+      if (r.isFlac) {
+        _refineNeteaseFlacLabel(url, token, r);
+      }
+      notifyListeners();
+    } catch (e) {
+      errorText = '播放出错：$e';
+      notifyListeners();
+    }
+  }
+
+  Future<void> _refineNeteaseFlacLabel(
+      String url, int token, NeteaseUrlResult r) async {
+    final info = await FlacProbe.read(url);
+    if (info == null || token != _playToken) return;
+    lastFlacInfo = info.fullText;
+    final tier = r.level == 'jymaster'
+        ? '母带'
+        : (info.isHiRes ? 'Hi-Res' : '无损');
+    _setNowPlaying('$tier ${info.bitsText}');
+    lastResolveLog = '$lastResolveLog · FLAC ${info.fullText}';
+    notifyListeners();
   }
 
   Future<void> _playFile(String uri) async {
@@ -442,6 +611,7 @@ class PlayerStore extends ChangeNotifier {
         await player.setAudioSource(AudioSource.uri(Uri.parse(u)));
         await player.play();
         lastPlayedUrl = u;
+        lastResolveNetease = false;
         handler.pushMediaItem(_mediaItem(song));
         final hiresHash = song.kugouHiresHash;
         _setNowPlaying(_tierLabel(type, br,
@@ -491,6 +661,21 @@ class PlayerStore extends ChangeNotifier {
   /// 播放页「音质诊断」用的整段说明：这次走了哪档、回包 hash 是否等于 hash_high、
   /// FLAC 真实位深、实际播放地址。掉音质时看这一段就能分清是曲库没有还是请求降级。
   String get diagnosticText {
+    if (lastResolveNetease) {
+      final auth = NeteaseAuth.I;
+      final buf = StringBuffer();
+      buf.writeln('当前显示：${nowPlayingText.isEmpty ? quality.title : nowPlayingText}');
+      buf.writeln('请求档位：${quality.title} · ${quality.detail}');
+      buf.writeln(
+          '音源：网易云${auth.loggedIn ? (auth.isVip ? '（账号 VIP）' : '（账号非 VIP）') : '（未登录，仅低档/试听）'}');
+      buf.writeln('取址过程：${NeteaseAPI.attemptLog.isEmpty ? '一次到档（无降级）' : NeteaseAPI.attemptLog.trim()}');
+      buf.writeln('解析记录：$lastResolveLog');
+      if (lastFlacInfo.isNotEmpty) buf.writeln('FLAC 头：$lastFlacInfo');
+      buf.writeln(lastPlayedUrl.isEmpty
+          ? '播放地址：（本次进程没重新取址）'
+          : '播放地址：$lastPlayedUrl');
+      return buf.toString().trimRight();
+    }
     final song = current;
     final isHiresShowing = nowPlayingText.toUpperCase().contains('HI-RES');
     final hires = (song?.kugouHiresHash ?? '').toUpperCase();
@@ -499,6 +684,11 @@ class PlayerStore extends ChangeNotifier {
     buf.writeln('当前显示：${nowPlayingText.isEmpty ? quality.title : nowPlayingText}');
     buf.writeln('请求档位：${quality.title} · ${quality.detail}');
     buf.writeln('取址过程：${KugouSigned.attemptLog.isEmpty ? '一次到档（无降级）' : KugouSigned.attemptLog.trim()}');
+    buf.writeln('取址凭证：${KugouSigned.hasUserAuth ? '已登录账号（标准版）' : '匿名种子（概念版）'}');
+    if (KugouSigned.lastErrorCode != 0) {
+      buf.writeln('服务端错误：${KugouSigned.lastErrorCode} ${KugouSigned.lastErrorMessage}');
+      buf.writeln('原因：${KugouSigned.lastFailReason}');
+    }
     buf.writeln('回包 hash：${served.isEmpty ? '（无）' : served}');
     if (hires.isNotEmpty) {
       buf.writeln('hash_high：$hires');
@@ -532,9 +722,15 @@ class PlayerStore extends ChangeNotifier {
   }
 
   Future<void> _loadLyric(Song song, int token) async {
-    final hash = song.kugouHash;
-    if (hash == null || hash.isEmpty) return;
-    final lines = await KugouAPI.lyric(hash, song.durationMs);
+    List<LyricLine> lines;
+    if (song.isNetease) {
+      final id = song.neteaseId > 0 ? song.neteaseId : song.id;
+      lines = await NeteaseAPI.lyric(id);
+    } else {
+      final hash = song.kugouHash;
+      if (hash == null || hash.isEmpty) return;
+      lines = await KugouAPI.lyric(hash, song.durationMs);
+    }
     if (token != _playToken) return;
     lyric = lines;
     notifyListeners();

@@ -3,6 +3,7 @@ import 'package:provider/provider.dart';
 
 import '../models/song.dart';
 import '../net/kugou_playlists.dart';
+import '../player/download_store.dart';
 import '../player/player_store.dart';
 import '../player/playlist_store.dart';
 import '../theme/app_theme.dart';
@@ -46,6 +47,7 @@ class _LocalPlaylistDetailPageState extends State<LocalPlaylistDetailPage> {
     final theme = context.watch<AppTheme>();
     final store = context.read<PlayerStore>();
     final plStore = context.watch<PlaylistStore>();
+    final download = context.watch<DownloadStore>();
     final pl = plStore.byId(widget.playlistId);
 
     if (pl == null) {
@@ -141,6 +143,46 @@ class _LocalPlaylistDetailPageState extends State<LocalPlaylistDetailPage> {
                     ],
                   ),
                 ),
+                if (songs.isNotEmpty)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                    child: Row(
+                      children: [
+                        GestureDetector(
+                          onTap: () {
+                            download.downloadBatch(songs);
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text('已加入批量下载（${download.quality.title}）· 可在音乐库查看进度'),
+                                duration: const Duration(seconds: 2),
+                              ),
+                            );
+                          },
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(Icons.download_outlined, size: 15, color: theme.primary),
+                              const SizedBox(width: 4),
+                              Text(
+                                '批量下载本歌单（${songs.length} 首）',
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.primary),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        if (download.batchRunning)
+                          Expanded(
+                            child: Text(
+                              download.batchText,
+                              style: TextStyle(fontSize: 10, color: theme.textMuted),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
                 if (_loading)
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 24),

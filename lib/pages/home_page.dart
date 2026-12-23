@@ -1,13 +1,18 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/app_source.dart';
 import '../models/song.dart';
 import '../net/kugou_api.dart';
 import '../net/kugou_auth.dart';
+import '../net/kugou_daily.dart';
+import '../net/netease_api.dart';
+import '../net/netease_auth.dart';
 import '../player/player_store.dart';
 import '../player/playlist_store.dart';
 import '../theme/app_theme.dart';
 import '../util/app_update.dart';
+import '../util/background_keepalive.dart';
 import '../widgets/common.dart';
 import '../widgets/mini_player.dart';
 import '../widgets/player_scope.dart';
@@ -28,7 +33,7 @@ class HomePage extends StatefulWidget {
   State<HomePage> createState() => _HomePageState();
 }
 
-class _HomePageState extends State<HomePage> {
+class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
   final _controller = TextEditingController();
   final _pageCtrl = PageController();
   _Tab _tab = _Tab.home;
@@ -41,12 +46,15 @@ class _HomePageState extends State<HomePage> {
     final kw = keyword.trim();
     if (kw.isEmpty) return;
     FocusScope.of(context).unfocus();
+    final src = context.read<PlayerStore>().source;
     setState(() {
       _loading = true;
       _searchError = null;
     });
     try {
-      final list = await KugouAPI.search(kw);
+      final list = src == AppSource.netease
+          ? await NeteaseAPI.search(kw, cookie: NeteaseAuth.I.cookie)
+          : await KugouAPI.search(kw);
       if (mounted) setState(() => _results = list);
     } catch (e) {
       if (mounted) setState(() => _searchError = e.toString());
@@ -82,8 +90,15 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     KugouAuth.addListener(_onAuthChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _syncIfLoggedIn());
+    // 后台保活引导：未加入电池白名单 / 通知权限被永久拒绝时给出设置入口。
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      await Future<void>.delayed(const Duration(milliseconds: 800));
+      if (!mounted) return;
+      await BackgroundKeepAlive.guideOnStart(context);
+    });
     // 冷启动后延迟 1.5s 检查更新（不阻塞首屏、不抢播放链路）。
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       await Future<void>.delayed(const Duration(milliseconds: 1500));
@@ -110,7 +125,15 @@ class _HomePageState extends State<HomePage> {
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      KugouDaily.I.maybeAutoRun();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     KugouAuth.removeListener(_onAuthChanged);
     _controller.dispose();
     _pageCtrl.dispose();

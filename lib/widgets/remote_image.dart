@@ -23,6 +23,8 @@ class RemoteImage extends StatelessWidget {
     final https = url.startsWith('http://') ? url.replaceFirst('http://', 'https://') : url;
     return CachedNetworkImage(
       imageUrl: https,
+      // 网易云 CDN 会按 UA 拦 Dart 默认 UA（403），统一带浏览器 UA。
+      httpHeaders: const {'User-Agent': 'Mozilla/5.0'},
       fit: BoxFit.cover,
       placeholder: (_, __) => Container(color: theme.bgSecondary),
       errorWidget: (_, __, ___) => Container(

@@ -11,11 +11,18 @@ import '../models/song.dart';
 import '../net/http_client.dart';
 import '../net/kugou_api.dart';
 import '../net/kugou_signed.dart';
+import '../net/netease_api.dart';
+import '../net/netease_auth.dart';
+import '../net/prefs.dart';
+import '../util/background_keepalive.dart';
 
 /// 已下载条目，对齐安卓 `download/DownloadManager.kt#DownloadedItem`。
 class DownloadedItem {
   final Song song;
   final String fileName;
+
+  /// 完整落盘路径（选择自定义目录 / U 盘时记录实际位置；旧条目为空则落到默认目录）。
+  final String filePath;
   final int bytes;
   final int date;
   final String? format;
@@ -29,6 +36,7 @@ class DownloadedItem {
     required this.date,
     required this.format,
     required this.kbps,
+    this.filePath = '',
     this.lyric = const [],
   });
 
@@ -45,6 +53,7 @@ class DownloadedItem {
   Map<String, dynamic> toJson() => {
         'song': song.toJson(),
         'fileName': fileName,
+        'filePath': filePath,
         'bytes': bytes,
         'date': date,
         'format': format,
@@ -55,6 +64,7 @@ class DownloadedItem {
   factory DownloadedItem.fromJson(Map<String, dynamic> j) => DownloadedItem(
         song: Song.fromJson((j['song'] as Map<String, dynamic>?) ?? const {}),
         fileName: (j['fileName'] as String?) ?? '',
+        filePath: (j['filePath'] as String?) ?? '',
         bytes: (j['bytes'] as num?)?.toInt() ?? 0,
         date: (j['date'] as num?)?.toInt() ?? 0,
         format: j['format'] as String?,
@@ -68,18 +78,226 @@ class DownloadedItem {
 
 /// 本地下载管理器：取址 → 落盘 → 文件头辨格式 → 进度/持久化，对齐安卓 DownloadManager。
 class DownloadStore extends ChangeNotifier {
+  static const String _kDir = 'download.activeDir';
+  static const String _kDirs = 'download.savedDirs';
+  static const String _kQuality = 'download.quality';
+
   final List<DownloadedItem> items = [];
   final Map<int, double> progress = {};
   final List<int> activeIds = [];
   String? lastMessage;
   AudioQuality quality = AudioQuality.flac;
 
+  // 批量下载（整单顺序下载，可随时取消剩余）
+  final List<Song> _batchQueue = [];
+  bool _batchLoopActive = false;
+  bool batchRunning = false;
+  int batchTotal = 0;
+  int batchDone = 0;
+  int batchFailed = 0;
+
+  String get batchText => batchRunning ? '批量下载中 $batchDone/$batchTotal' : '';
+
+  /// 把一组歌曲加入批量下载队列（自动跳过已下载/下载中的）。
+  void downloadBatch(List<Song> songs) {
+    final seen = <int>{};
+    final todo = <Song>[];
+    for (final s in songs) {
+      if (!seen.add(s.id)) continue;
+      if (isDownloaded(s) || activeIds.contains(s.id)) continue;
+      if (_batchQueue.any((q) => q.id == s.id)) continue;
+      todo.add(s);
+    }
+    if (todo.isEmpty) {
+      lastMessage = '所选歌曲均已下载或已在队列中';
+      notifyListeners();
+      return;
+    }
+    if (!batchRunning) {
+      batchTotal = 0;
+      batchDone = 0;
+      batchFailed = 0;
+    }
+    _batchQueue.addAll(todo);
+    batchTotal += todo.length;
+    batchRunning = true;
+    lastMessage = '已加入批量下载：${todo.length} 首（共 $batchTotal 首）';
+    notifyListeners();
+    _runBatch();
+  }
+
+  /// 取消队列里还没开始的歌曲，正在下载的那一首会下完。
+  void cancelBatch() {
+    if (!batchRunning && _batchQueue.isEmpty) return;
+    _batchQueue.clear();
+    batchRunning = false;
+    lastMessage = '已取消剩余批量下载（完成 $batchDone/$batchTotal）';
+    _syncKeepAlive();
+    notifyListeners();
+  }
+
+  // MARK: - 后台保活
+
+  bool _keepAliveHeld = false;
+
+  String _keepAliveText() {
+    if (activeIds.length > 1) return '正在下载 ${activeIds.length} 首';
+    final msg = lastMessage ?? '';
+    return msg.isNotEmpty ? msg : '正在下载歌曲';
+  }
+
+  /// 下载 / 批量下载期间保持前台服务 + 唤醒锁，切后台或锁屏后不中断。
+  void _syncKeepAlive() {
+    final need = activeIds.isNotEmpty || batchRunning || _batchQueue.isNotEmpty;
+    if (need) {
+      final text = _keepAliveText();
+      if (!_keepAliveHeld) {
+        _keepAliveHeld = true;
+        BackgroundKeepAlive.begin('元音正在后台下载', text: text);
+      } else {
+        BackgroundKeepAlive.update('元音正在后台下载', text: text);
+      }
+    } else if (_keepAliveHeld) {
+      _keepAliveHeld = false;
+      BackgroundKeepAlive.end();
+    }
+  }
+
+  Future<void> _runBatch() async {
+    if (_batchLoopActive) return;
+    _batchLoopActive = true;
+    try {
+      while (_batchQueue.isNotEmpty) {
+        if (!batchRunning) break;
+        final song = _batchQueue.removeAt(0);
+        if (!isDownloaded(song) && !activeIds.contains(song.id)) {
+          lastMessage = '批量下载中（${batchDone + 1}/$batchTotal）：${song.name}';
+          notifyListeners();
+          await download(song);
+          if (isDownloaded(song)) {
+            batchDone++;
+          } else {
+            batchFailed++;
+          }
+        } else {
+          batchDone++;
+        }
+        notifyListeners();
+      }
+    } finally {
+      _batchLoopActive = false;
+      if (batchRunning) {
+        batchRunning = false;
+        final failTxt = batchFailed > 0 ? '，失败 $batchFailed 首' : '';
+        lastMessage = '批量下载完成：成功 $batchDone/$batchTotal$failTxt';
+        _syncKeepAlive();
+        notifyListeners();
+      }
+    }
+  }
+
+  /// 应用内默认目录（下载记录 downloads.json 也放这里）。
+  String defaultDirPath = '';
+
+  /// 当前选中的下载目录；空串表示用应用内默认目录。
+  String activeDirPath = '';
+
+  /// 用户添加过的多个下载目录（不含默认目录）。
+  List<String> savedDirs = [];
+
   Directory? _dir;
   File get _storeFile => File('${_dir?.path}/downloads.json');
 
+  bool get usingDefaultDir => activeDirPath.isEmpty;
+  String get currentDirPath => activeDirPath.isEmpty ? defaultDirPath : activeDirPath;
+
   Future<void> init() async {
     _dir = await getApplicationDocumentsDirectory();
+    defaultDirPath = _dir?.path ?? '';
+    activeDirPath = Prefs.getString(_kDir);
+    try {
+      final raw = jsonDecode(Prefs.getString(_kDirs));
+      if (raw is List) {
+        savedDirs = raw
+            .whereType<String>()
+            .where((e) => e.isNotEmpty && e != defaultDirPath)
+            .toSet()
+            .toList();
+      }
+    } catch (_) {
+      savedDirs = [];
+    }
+    if (activeDirPath == defaultDirPath) activeDirPath = '';
+    final qName = Prefs.getString(_kQuality);
+    quality = AudioQuality.values.firstWhere(
+      (e) => e.name == qName,
+      orElse: () => AudioQuality.flac,
+    );
     restoreLocal();
+  }
+
+  void setQuality(AudioQuality q) {
+    if (quality == q) return;
+    quality = q;
+    Prefs.putString(_kQuality, q.name);
+    notifyListeners();
+  }
+
+  void selectDir(String path) {
+    final p = _normDir(path);
+    final next = (p.isEmpty || p == defaultDirPath) ? '' : p;
+    if (activeDirPath == next) return;
+    activeDirPath = next;
+    if (next.isNotEmpty && !savedDirs.contains(next)) {
+      savedDirs.add(next);
+      _persistDirs();
+    }
+    Prefs.putString(_kDir, activeDirPath);
+    lastMessage = '下载目录已切换：${next.isEmpty ? '应用内目录（默认）' : next}';
+    notifyListeners();
+  }
+
+  void addDir(String path) {
+    final p = _normDir(path);
+    if (p.isEmpty) return;
+    if (p != defaultDirPath && !savedDirs.contains(p)) {
+      savedDirs.add(p);
+      _persistDirs();
+    }
+    selectDir(p);
+  }
+
+  void removeSavedDir(String path) {
+    final p = _normDir(path);
+    savedDirs.remove(p);
+    _persistDirs();
+    if (activeDirPath == p) {
+      activeDirPath = '';
+      Prefs.putString(_kDir, '');
+    }
+    notifyListeners();
+  }
+
+  static String _normDir(String raw) {
+    var p = raw.trim();
+    while (p.length > 1 && (p.endsWith('/') || p.endsWith('\\'))) {
+      p = p.substring(0, p.length - 1);
+    }
+    return p;
+  }
+
+  void _persistDirs() {
+    Prefs.putString(_kDirs, jsonEncode(savedDirs));
+  }
+
+  String _itemPath(DownloadedItem it) =>
+      it.filePath.isNotEmpty ? it.filePath : '${defaultDirPath}/${it.fileName}';
+
+  void _deleteItemFile(DownloadedItem it) {
+    try {
+      final f = File(_itemPath(it));
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {}
   }
 
   bool isDownloaded(Song song) => items.any((it) => it.song.id == song.id);
@@ -95,7 +313,7 @@ class DownloadStore extends ChangeNotifier {
   String? validatedLocal(Song song) {
     final item = localItem(song);
     if (item == null) return null;
-    final f = File('${_dir?.path}/${item.fileName}');
+    final f = File(_itemPath(item));
     if (!f.existsSync()) return null;
     final size = f.lengthSync();
     if (size <= 200000) {
@@ -119,10 +337,37 @@ class DownloadStore extends ChangeNotifier {
 
   Future<void> download(Song song) async {
     if (isDownloaded(song) || activeIds.contains(song.id)) return;
+    final target = Directory(currentDirPath);
+    try {
+      if (!target.existsSync()) target.createSync(recursive: true);
+      final probe = File('${target.path}/.moetune_write_test_${DateTime.now().microsecondsSinceEpoch}');
+      probe.writeAsStringSync('ok');
+      probe.deleteSync();
+    } catch (_) {
+      lastMessage = '下载目录不可写，请到音乐库→下载目录重新选择：${target.path}';
+      notifyListeners();
+      return;
+    }
     activeIds.add(song.id);
     progress[song.id] = 0.0;
     lastMessage = '开始下载：${song.name}';
+    _syncKeepAlive();
     notifyListeners();
+
+    if (song.isNetease) {
+      final r = await NeteaseAPI.bestURL(
+        song,
+        quality,
+        cookie: NeteaseAuth.I.cookie,
+      );
+      final u = r.url;
+      if (u == null) {
+        _finishFailure(song, '网易云没有可用下载地址');
+        return;
+      }
+      await _startTask(song, u);
+      return;
+    }
 
     final hash = song.kugouHash;
     if (hash == null || hash.isEmpty) {
@@ -155,9 +400,12 @@ class DownloadStore extends ChangeNotifier {
   }
 
   Future<void> _startTask(Song song, String url) async {
-    final dir = _dir;
-    if (dir == null) return;
+    final dir = Directory(currentDirPath);
+    if (dir.path.isEmpty) return;
     final tmp = File('${dir.path}/${song.id}.tmp');
+    if (_keepAliveHeld) {
+      BackgroundKeepAlive.update('元音正在后台下载', text: '正在下载：${song.name}');
+    }
     try {
       await Http.client.download(
         url,
@@ -190,6 +438,7 @@ class DownloadStore extends ChangeNotifier {
       final item = DownloadedItem(
         song: song,
         fileName: destName,
+        filePath: dest.path,
         bytes: realSize,
         date: DateTime.now().millisecondsSinceEpoch,
         format: detected.label,
@@ -200,6 +449,7 @@ class DownloadStore extends ChangeNotifier {
       activeIds.remove(song.id);
       progress.remove(song.id);
       lastMessage = '下载完成：${song.name}';
+      _syncKeepAlive();
       persistLocal();
       notifyListeners();
       _attachLyric(song);
@@ -211,11 +461,16 @@ class DownloadStore extends ChangeNotifier {
 
   // 下载联网期间顺手把歌词落盘，断网播放本地文件时可用。
   Future<void> _attachLyric(Song song) async {
-    final hash = song.kugouHash;
-    if (hash == null || hash.isEmpty) return;
     final List<LyricLine> lines;
     try {
-      lines = await KugouAPI.lyric(hash, song.durationMs);
+      if (song.isNetease) {
+        final id = song.neteaseId > 0 ? song.neteaseId : song.id;
+        lines = await NeteaseAPI.lyric(id);
+      } else {
+        final hash = song.kugouHash;
+        if (hash == null || hash.isEmpty) return;
+        lines = await KugouAPI.lyric(hash, song.durationMs);
+      }
     } catch (_) {
       return;
     }
@@ -226,6 +481,7 @@ class DownloadStore extends ChangeNotifier {
     items[idx] = DownloadedItem(
       song: old.song,
       fileName: old.fileName,
+      filePath: old.filePath,
       bytes: old.bytes,
       date: old.date,
       format: old.format,
@@ -240,15 +496,12 @@ class DownloadStore extends ChangeNotifier {
     activeIds.remove(song.id);
     progress.remove(song.id);
     lastMessage = '下载失败：$message';
+    _syncKeepAlive();
     notifyListeners();
   }
 
   void remove(DownloadedItem item) {
-    final dir = _dir;
-    if (dir != null) {
-      final f = File('${dir.path}/${item.fileName}');
-      if (f.existsSync()) f.deleteSync();
-    }
+    _deleteItemFile(item);
     items.removeWhere((it) => it.song.id == item.song.id);
     lastMessage = '已删除：${item.song.name}';
     persistLocal();
@@ -258,11 +511,7 @@ class DownloadStore extends ChangeNotifier {
   void removeLocal(Song song) {
     final item = localItem(song);
     if (item == null) return;
-    final dir = _dir;
-    if (dir != null) {
-      final f = File('${dir.path}/${item.fileName}');
-      if (f.existsSync()) f.deleteSync();
-    }
+    _deleteItemFile(item);
     items.removeWhere((it) => it.song.id == song.id);
     persistLocal();
     notifyListeners();

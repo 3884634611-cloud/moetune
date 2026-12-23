@@ -113,6 +113,8 @@ class KugouAPI {
         picURL: pic,
         durationMs: duration * 1000,
         kugouHash: hash,
+        // 搜索回包自带 SQ（flac）hash，之前没解析会导致 flac 档只能拿 128 的 hash 去猜。
+        kugouFlacHash: _asString(item, 'sqhash').isEmpty ? null : _asString(item, 'sqhash'),
         albumId: albumId,
         albumAudioId: _longMulti(item, const ['album_audio_id', 'albumAudioId', 'aid']),
         mixSongId: _longMulti(item, _mixKeys),

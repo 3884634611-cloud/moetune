@@ -70,6 +70,33 @@ class KugouSigned {
   static List<String> lastCandidates = [];
   static int lastServedBytes = 0;
 
+  /// 最近一次 /v5/url 的错误码与服务端原文（31863 / 20018 / 20028 等）。
+  static int lastErrorCode = 0;
+  static String lastErrorMessage = '';
+
+  /// 把服务端错误码翻译成用户能看懂的原因，空串表示没有已知错误。
+  static String get lastFailReason => switch (lastErrorCode) {
+        31863 => '该曲无免费试听片段，需要登录有权益的酷狗账号',
+        20018 => '登录凭证与取址平台不匹配，请在酷狗账号页重新登录',
+        20028 => '触发酷狗风控验证，请稍后再试或重新登录',
+        20006 => '签名校验失败，请检查设备指纹/时间',
+        20010 => '歌单 ID 类型不匹配',
+        0 => lastErrorMessage.isEmpty ? '' : lastErrorMessage,
+        _ => lastErrorCode >= 30000
+            ? '该曲服务端无可用音源（$lastErrorCode $lastErrorMessage）'
+            : '取址失败（$lastErrorCode $lastErrorMessage）',
+      };
+
+  /// 诊断日志里用的简短原因。
+  static String _shortFailReason() => switch (lastErrorCode) {
+        31863 => '无试听片段',
+        20018 => '凭证平台不匹配',
+        20028 => '风控拦截',
+        20006 => '签名失败',
+        0 => '无地址',
+        _ => '错误$lastErrorCode',
+      };
+
   // MARK: - 指纹 / 会话种子
 
   static String get guid => _uuid;
@@ -90,6 +117,13 @@ class KugouSigned {
   static int get userid {
     final saved = Prefs.getInt('kugouUserid');
     return saved != 0 ? saved : _seedUserid;
+  }
+
+  /// 是否已保存真实登录凭证（不含种子兜底）。用于取址降档时切换账号凭证重试。
+  static bool get hasUserAuth {
+    final t = Prefs.getString('kugouToken');
+    final uid = Prefs.getInt('kugouUserid');
+    return t.isNotEmpty && uid != 0;
   }
 
   /// 网页端 mid：32 位小写 hex，与 App 十进制 mid 不是一套。
@@ -290,23 +324,32 @@ class KugouSigned {
     bool lite = true,
     bool freePart = false,
     int albumAudioId = 0,
+    bool useUserAuth = false,
     required SongUrlCB completion,
   }) {
+    // 登录接口用标准版 appid=1005 换取 token，用户凭证必须配 std 平台；
+    // 拿 lite 的 appid=3116 配标准版 token 会被服务端回 20018（平台错配）。
+    // 未登录时继续走概念版 lite 通道的匿名种子凭证（免费曲可取址）。
+    final effUserAuth = useUserAuth && hasUserAuth;
+    final effLite = lite && !effUserAuth;
+
     final params = <String, String>{
       'album_id': '0',
       'area_code': '1',
       'hash': hash.toLowerCase(),
       'ssa_flag': 'is_fromtrack',
       'version': '11430',
-      'page_id': lite ? '967177915' : '151369488',
+      'page_id': effLite ? '967177915' : '151369488',
       'quality': quality,
       'album_audio_id': albumAudioId.toString(),
       'behavior': 'play',
-      'pid': lite ? '411' : '2',
+      'pid': effLite ? '411' : '2',
       'cmd': '26',
       'pidversion': '3001',
-      'IsFreePart': '1',
-      'ppage_id': lite
+      // 之前写死 '1' 导致 freePart 形参失效；服务端已不再为 VIP 曲提供
+      // free part 片段（31863 no free part info），免费曲 IsFreePart=0 即可正常取址。
+      'IsFreePart': freePart ? '1' : '0',
+      'ppage_id': effLite
           ? '356753938,823673182,967485191'
           : '463467626,350369493,788954147',
       'cdnBackup': '1',
@@ -316,15 +359,21 @@ class KugouSigned {
     final spec = request(
       path: '/v5/url',
       params: params,
-      useLite: lite,
+      useLite: effLite,
       hashForKey: hash,
-      seedAuth: true,
+      seedAuth: !effUserAuth,
     );
     spec?.headers['x-router'] = 'trackercdn.kugou.com';
 
     send(spec, (json) {
       final st = _asInt(json?['status']);
       lastFailStatus = st;
+      lastErrorCode = _asInt(json?['error_code']) != 0
+          ? _asInt(json?['error_code'])
+          : _asInt(json?['errcode']);
+      lastErrorMessage = ((json?['error'] as String?) ??
+          (json?['errmsg'] as String?) ??
+          '').toString();
       lastServedHash = ((json?['hash'] as String?) ?? '').toUpperCase();
       lastServedBytes = _asInt(json?['fileSize']);
       final fp = (json?['fail_process'] as List?)?.whereType<String>().join('+') ?? '';
@@ -458,6 +507,10 @@ class KugouSigned {
     lastServedHash = '';
     lastServedBytes = 0;
     lastCandidates = [];
+    lastErrorCode = 0;
+    lastErrorMessage = '';
+    // 已登录时优先用账号自己的凭证 + 匹配平台取址；失败再回退匿名种子链路。
+    final startWithUserAuth = hasUserAuth;
     var done = false;
 
     void finish(String? url, int br, String type) {
@@ -471,9 +524,10 @@ class KugouSigned {
     }
 
     void run(String tierHash, String tierQuality, bool free, int aid, void Function() then,
-        {int attempt = 0}) {
+        {int attempt = 0, bool userAuth = false, bool switchedAuth = false}) {
       if (done) return;
       songURL(tierHash, tierQuality, lite: true, freePart: free, albumAudioId: aid,
+          useUserAuth: userAuth,
           completion: (url, br, type) {
         if (done) return;
         final kb = br > 10000 ? br ~/ 1000 : br;
@@ -492,26 +546,37 @@ class KugouSigned {
           completion(url, br, type);
           return;
         }
-        // 两种失败要分开对待：
-        // ① url == null：多半是网络抖/超时，同一档静默重试一次（260ms 退避）值得；
-        // ② 回包正常但被降档：服务端就是没有这一档（实测无 24bit 母带的曲子
-        //    quality=high 稳定回 320k MP3），重试只会白等一次并拖慢起播，直接下探。
-        if (url == null && attempt == 0) {
+        // 20028 风控、31863 无试听片段：与档位无关，继续下探只会白转圈，直接结束。
+        if (lastErrorCode == 20028 || lastErrorCode == 31863) {
+          attemptLog += '${_shortFailReason()} ';
+          then();
+          return;
+        }
+        // 同档失败 / 被降档都重试一次（260ms 退避）：
+        // 以前只在“无地址”时重试，服务端偶发把 high 降成 128k mp3 就直接掉到下一档，
+        // 同一首这次 Hi-Res、下次 320k，听感就是“音源会降级”。
+        if (attempt == 0) {
           Future<void>.delayed(const Duration(milliseconds: 260), () {
             if (done) return;
-            run(tierHash, tierQuality, free, aid, then, attempt: 1);
+            run(tierHash, tierQuality, free, aid, then,
+                attempt: 1, userAuth: userAuth, switchedAuth: switchedAuth);
           });
+          return;
+        }
+        // 同档两次仍失败且已登录、尚未换过凭证：切另一套凭证（用户 token ↔ 匿名种子）再试一轮，
+        // 覆盖“账号无权益但免费曲可播”和“种子失效但账号有权益”两种情况。
+        if (!switchedAuth && hasUserAuth) {
+          run(tierHash, tierQuality, free, aid, then,
+              attempt: 0, userAuth: !userAuth, switchedAuth: true);
           return;
         }
         // 记录失败/降档的档位，播放页诊断直接读 attemptLog。
         attemptLog += url == null
-            ? (attempt == 0 ? '$tierQuality无 ' : '$tierQuality重试后无 ')
-            : '$tierQuality无该档·回${isMp3 ? "MP3" : "FLAC"}${kb > 0 ? "${kb}k" : ""} ';
+            ? '$tierQuality无(${_shortFailReason()}) '
+            : '$tierQuality被降成${isMp3 ? "MP3" : "FLAC"}${kb > 0 ? "${kb}k" : ""} ';
         then();
       });
     }
-
-    final free = token.isEmpty;
 
     void webFallback() {
       if (done) return;
@@ -535,6 +600,8 @@ class KugouSigned {
       // 取址不再调 get_res_privilege：那一步只会多一次请求、还会把档位锁在权益返回的
       // hash 上（没返回 high/flac 就直接跳过最高档）。这里直接用原始 hash + quality
       // 逐档下探：Hi-Res → FLAC → 320 → 128 → 试听 → 网页兜底。
+      // 普通档不传 IsFreePart=1（只有最后的 previewURL 才请求试听片段）。
+      const free = false;
       final aid = albumAudioId;
 
       void stepPreview() {
@@ -544,7 +611,9 @@ class KugouSigned {
           if (url != null) {
             finish(url, 0, 'MP3');
           } else {
-            attemptLog += lastFailProcess.contains('buy') ? '数字专辑需购买 ' : '无地址 ';
+            attemptLog += lastErrorCode == 31863
+                ? '无试听片段 '
+                : (lastFailProcess.contains('buy') ? '数字专辑需购买 ' : '无地址 ');
             webFallback();
           }
         });
@@ -552,7 +621,7 @@ class KugouSigned {
 
       void step128() {
         if (done) return;
-        run(hash, '128', free, aid, stepPreview);
+        run(hash, '128', free, aid, stepPreview, userAuth: startWithUserAuth);
       }
 
       void step320() {
@@ -561,7 +630,7 @@ class KugouSigned {
           step128();
           return;
         }
-        run(hash, '320', free, aid, step128);
+        run(hash, '320', free, aid, step128, userAuth: startWithUserAuth);
       }
 
       void stepFlac() {
@@ -572,14 +641,14 @@ class KugouSigned {
         }
         final f = (flacHash != null && flacHash!.isNotEmpty) ? flacHash! : '';
         if (f.isEmpty || f.toLowerCase() == hash.toLowerCase()) {
-          run(hash, 'flac', false, aid, step320);
+          run(hash, 'flac', false, aid, step320, userAuth: startWithUserAuth);
           return;
         }
         // 搜索结果单独给了 flac hash，先试它，失败再回原始 hash 猜同一档。
         run(f, 'flac', false, aid, () {
           if (done) return;
-          run(hash, 'flac', false, aid, step320);
-        });
+          run(hash, 'flac', false, aid, step320, userAuth: startWithUserAuth);
+        }, userAuth: startWithUserAuth);
       }
 
       void stepHigh() {
@@ -592,13 +661,13 @@ class KugouSigned {
         // 没有再退回主 hash——服务端会按曲目族自己解析，不必手里有 24bit 的 hash。
         final h = (hiresHash ?? '').trim();
         if (h.isEmpty || h.toLowerCase() == hash.toLowerCase()) {
-          run(hash, 'high', false, aid, stepFlac);
+          run(hash, 'high', false, aid, stepFlac, userAuth: startWithUserAuth);
           return;
         }
         run(h, 'high', false, aid, () {
           if (done) return;
-          run(hash, 'high', false, aid, stepFlac);
-        });
+          run(hash, 'high', false, aid, stepFlac, userAuth: startWithUserAuth);
+        }, userAuth: startWithUserAuth);
       }
 
       stepHigh();

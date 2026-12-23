@@ -1,8 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../models/app_source.dart';
 import '../models/song.dart';
 import '../net/kugou_api.dart';
+import '../net/netease_api.dart';
+import '../net/netease_auth.dart';
+import '../player/player_store.dart';
 import '../theme/app_theme.dart';
 import '../widgets/common.dart';
 import '../widgets/remote_image.dart';
@@ -19,6 +23,8 @@ class RecommendPage extends StatefulWidget {
 class _RecommendPageState extends State<RecommendPage> {
   List<Playlist> _playlists = [];
   bool _loading = true;
+  AppSource _source = AppSource.kugou;
+  String _error = '';
 
   @override
   void initState() {
@@ -28,10 +34,18 @@ class _RecommendPageState extends State<RecommendPage> {
 
   Future<void> _load() async {
     setState(() => _loading = true);
-    final list = await KugouAPI.playlists();
+    final src = context.read<PlayerStore>().source;
+    final isNetease = src == AppSource.netease;
+    final list = isNetease
+        ? await NeteaseAPI.personalizedPlaylists(cookie: NeteaseAuth.I.cookie)
+        : await KugouAPI.playlists();
     if (!mounted) return;
     setState(() {
+      _source = src;
       _playlists = list;
+      _error = isNetease
+          ? (NeteaseAPI.lastListError.isEmpty ? '网易云推荐歌单暂时拿不到' : NeteaseAPI.lastListError)
+          : (KugouAPI.lastPlaylistError.isEmpty ? '酷狗推荐歌单暂时拿不到' : KugouAPI.lastPlaylistError);
       _loading = false;
     });
   }
@@ -47,7 +61,7 @@ class _RecommendPageState extends State<RecommendPage> {
       body = Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          EmptyBlock(text: '推荐歌单暂时拿不到', detail: KugouAPI.lastPlaylistError),
+          EmptyBlock(text: _error.isEmpty ? '推荐歌单暂时拿不到' : _error),
           const SizedBox(height: 10),
           GestureDetector(
             onTap: _load,
@@ -72,7 +86,15 @@ class _RecommendPageState extends State<RecommendPage> {
       body = SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 2, 4, 6),
+              child: Text(
+                '${_source == AppSource.netease ? '网易云' : '酷狗'} · 推荐歌单',
+                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: theme.textMuted),
+              ),
+            ),
             for (final row in rows)
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 7),
@@ -131,10 +153,18 @@ class _PlaylistCard extends StatelessWidget {
             overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 3),
-          Text('${playlist.count} 收藏',
+          Text(_countText(playlist),
               style: TextStyle(fontSize: 10, color: theme.textFaint)),
         ],
       ),
     );
   }
+}
+
+String _countText(Playlist playlist) {
+  if (playlist.sourceName != 'netease') return '${playlist.count} 收藏';
+  final n = playlist.count;
+  if (n >= 100000000) return '${(n / 100000000).toStringAsFixed(1)} 亿播放';
+  if (n >= 10000) return '${(n / 10000).toStringAsFixed(1)} 万播放';
+  return '$n 播放';
 }
