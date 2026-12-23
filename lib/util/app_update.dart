@@ -14,7 +14,7 @@ const String kUpdateRepo = '3884634611-cloud/moetune';
 /// 当前构建号。每次发版必须与 `flutter build apk --build-number N` 的 N 一致；
 /// iOS 侧没有 build-number，构建时用 `--dart-define=APP_BUILD=N` 传入（默认同下）。
 /// 调试时同样可用 `--dart-define=APP_BUILD=2387` 模拟"有新版"。
-const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2404);
+const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2405);
 
 /// GitHub 最新 release 接口（公开仓库免 token）。
 const String kUpdateApi =
@@ -80,7 +80,7 @@ String _cleanNotes(String raw) {
 ///
 /// 不强制要求有 apk：iOS 只看这条 release 能不能打开仓库页，
 /// 所以只要 tag 能解析出构建号就算有效。
-Future<AppRelease?> fetchLatestRelease() async {
+Future<AppRelease?> fetchLatestRelease({void Function(String)? onError}) async {
   final dio = Dio(BaseOptions(
     connectTimeout: const Duration(seconds: 8),
     receiveTimeout: const Duration(seconds: 8),
@@ -127,7 +127,8 @@ Future<AppRelease?> fetchLatestRelease() async {
       ipaSize: ipaSize,
       pageUrl: pageUrl,
     );
-  } catch (_) {
+  } catch (e) {
+    onError?.call(e.toString());
     return null;
   } finally {
     dio.close();
@@ -135,10 +136,13 @@ Future<AppRelease?> fetchLatestRelease() async {
 }
 
 /// 冷启动自动检查：有新版才弹窗，6 小时内不重复骚扰。
+///
+/// 节流只针对「同一版本已弹过窗」：以前只要接口请求成功（哪怕当时还是旧版）
+/// 就写 lastCheck 锁 6 小时，导致发版后 6 小时内启动过的用户都收不到提示。
+/// 现在只有真正弹过更新窗才记时间，一旦远端 build 变大立刻提示；
+/// 同样网络失败不写任何时间戳，下次冷启动会继续重试。
 Future<void> autoCheckUpdate(BuildContext context) async {
-  final last = Prefs.getInt('update.lastCheck');
   final now = DateTime.now().millisecondsSinceEpoch;
-  if (last > 0 && now - last < _checkIntervalMs) return;
   var release = await fetchLatestRelease();
   if (release == null) {
     // 冷启动瞬间网络常常还没就绪，6 秒后再试一次；仍不通就等下次启动。
@@ -146,8 +150,19 @@ Future<void> autoCheckUpdate(BuildContext context) async {
     release = await fetchLatestRelease();
   }
   if (release == null) return;
-  await Prefs.putInt('update.lastCheck', now);
-  if (release.build <= kAppBuild) return;
+  if (release.build <= kAppBuild) {
+    await Prefs.putInt('update.lastCheck', now);
+    return;
+  }
+  final lastPromptBuild = Prefs.getInt('update.lastPromptBuild');
+  final lastPromptTime = Prefs.getInt('update.lastPromptTime');
+  if (lastPromptBuild == release.build &&
+      lastPromptTime > 0 &&
+      now - lastPromptTime < _checkIntervalMs) {
+    return;
+  }
+  await Prefs.putInt('update.lastPromptBuild', release.build);
+  await Prefs.putInt('update.lastPromptTime', now);
   if (!context.mounted) return;
   await showUpdateDialog(context, release);
 }
@@ -159,10 +174,12 @@ Future<void> manualCheckUpdate(BuildContext context) async {
     content: Text('正在检查更新…'),
     duration: Duration(seconds: 1),
   ));
-  final release = await fetchLatestRelease();
+  String? netError;
+  final release = await fetchLatestRelease(onError: (e) => netError = e);
   if (!context.mounted) return;
   if (release == null) {
-    messenger.showSnackBar(const SnackBar(content: Text('检查失败：网络不通或仓库暂无 release')));
+    final detail = netError == null ? '仓库暂无 release' : '无法连接 GitHub：$netError';
+    messenger.showSnackBar(SnackBar(content: Text('检查失败：$detail')));
     return;
   }
   if (release.build <= kAppBuild) {

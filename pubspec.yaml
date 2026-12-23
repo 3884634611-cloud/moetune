@@ -1,7 +1,7 @@
 name: moetune
 description: "元音 music client — Flutter single source for Android & iOS."
 publish_to: none
-version: 1.1.0+2404
+version: 1.1.0+2405
 
 environment:
   sdk: ^3.5.0
