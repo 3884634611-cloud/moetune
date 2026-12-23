@@ -249,7 +249,7 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     ));
     try {
       final dir = await getTemporaryDirectory();
-      final path = '${dir.path}/moetune-${widget.release.build}.apk';
+      final path = '${dir.path}/元音-${widget.release.build}.apk';
       final f = File(path);
       if (await f.exists()) await f.delete();
       await dio.download(
