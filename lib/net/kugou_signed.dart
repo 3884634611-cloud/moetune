@@ -38,6 +38,12 @@ class KugouSigned {
   static const int appid = 1005;
   static const int clientver = 20489;
 
+  /// 概念版（lite）登录 t1/t2 固定 AES 密钥，与概念版客户端及签到通道一致。
+  static const String _liteT1Key = '5e4ef500e9597fe004bd09a46d8add98';
+  static const String _liteT1Iv = '04bd09a46d8add98';
+  static const String _liteT2Key = 'fd14b35e3f81af3817a20ae7adae7020';
+  static const String _liteT2Iv = '17a20ae7adae7020';
+
   // 已被服务端放行的设备指纹与会话种子，复测阶段直接复用。
   static const String _uuid = 'ccee62fe-6359-dbc7-f5d3-19adc8e2bfed';
   static const String _mid = '222478160497362064137037891122236988049';
@@ -76,8 +82,8 @@ class KugouSigned {
 
   /// 把服务端错误码翻译成用户能看懂的原因，空串表示没有已知错误。
   static String get lastFailReason => switch (lastErrorCode) {
-        31863 => '该曲无免费试听片段，需要登录有权益的酷狗账号',
-        20018 => '登录凭证与取址平台不匹配，请在酷狗账号页重新登录',
+        31863 => '该曲需要概念版会员权益，请登录签到领 VIP 的账号',
+        20018 => '登录凭证与概念版通道不匹配，请用验证码重新登录',
         20028 => '触发酷狗风控验证，请稍后再试或重新登录',
         20006 => '签名校验失败，请检查设备指纹/时间',
         20010 => '歌单 ID 类型不匹配',
@@ -151,6 +157,20 @@ class KugouSigned {
   static String webSignature(Map<String, String> params) =>
       _signature(params, webSalt);
 
+  /// 概念版验证码登录的 key：md5(3116 + liteSalt + 11440 + 毫秒时间戳)。
+  static String conceptLoginKey(int dateMs) =>
+      md5('3116${liteSalt}11440$dateMs');
+
+  /// 概念版登录 t1 / t2 字段（AES-CBC/PKCS7，hex 输出）。
+  static String conceptLoginT1(int dateMs) =>
+      KugouCrypto.aesEncryptFixed('|$dateMs', _liteT1Key, _liteT1Iv) ?? '';
+
+  static String conceptLoginT2(int dateMs) => KugouCrypto.aesEncryptFixed(
+        '$uuid|0f607264fc6318a92b9e13c65db7cd3c|$mac|$dev|$dateMs',
+        _liteT2Key,
+        _liteT2Iv,
+      ) ?? '';
+
   // MARK: - 请求构造
 
   static RequestSpec? request({
@@ -171,8 +191,7 @@ class KugouSigned {
     final clientverValue = useLite ? 11440 : clientver;
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
 
-    // 取址链路固定复用种子凭证，不看登录账号、不带任何权益声明；
-    // 登录账号仅用于收藏等业务接口。
+    // seedAuth=true 时用设备种子凭证，false 时用已登录的概念版账号凭证。
     final effToken = seedAuth ? _seedToken : token;
     final effUserid = seedAuth ? _seedUserid : userid;
 
@@ -321,17 +340,15 @@ class KugouSigned {
   static void songURL(
     String hash,
     String quality, {
-    bool lite = true,
     bool freePart = false,
     int albumAudioId = 0,
     bool useUserAuth = false,
     required SongUrlCB completion,
   }) {
-    // 登录接口用标准版 appid=1005 换取 token，用户凭证必须配 std 平台；
-    // 拿 lite 的 appid=3116 配标准版 token 会被服务端回 20018（平台错配）。
-    // 未登录时继续走概念版 lite 通道的匿名种子凭证（免费曲可取址）。
+    // 取址全程固定走概念版 lite 通道（appid=3116 / liteSalt / liteKeySalt），
+    // 与每日签到领 VIP 的概念版账号体系、以及种子凭证同属一套；
+    // 已登录时带账号自己的概念版 token，未登录或凭证不匹配时回退种子凭证。
     final effUserAuth = useUserAuth && hasUserAuth;
-    final effLite = lite && !effUserAuth;
 
     final params = <String, String>{
       'album_id': '0',
@@ -339,19 +356,17 @@ class KugouSigned {
       'hash': hash.toLowerCase(),
       'ssa_flag': 'is_fromtrack',
       'version': '11430',
-      'page_id': effLite ? '967177915' : '151369488',
+      'page_id': '967177915',
       'quality': quality,
       'album_audio_id': albumAudioId.toString(),
       'behavior': 'play',
-      'pid': effLite ? '411' : '2',
+      'pid': '411',
       'cmd': '26',
       'pidversion': '3001',
       // 之前写死 '1' 导致 freePart 形参失效；服务端已不再为 VIP 曲提供
       // free part 片段（31863 no free part info），免费曲 IsFreePart=0 即可正常取址。
       'IsFreePart': freePart ? '1' : '0',
-      'ppage_id': effLite
-          ? '356753938,823673182,967485191'
-          : '463467626,350369493,788954147',
+      'ppage_id': '356753938,823673182,967485191',
       'cdnBackup': '1',
       'module': '',
       'clientver': '11430',
@@ -359,7 +374,7 @@ class KugouSigned {
     final spec = request(
       path: '/v5/url',
       params: params,
-      useLite: effLite,
+      useLite: true,
       hashForKey: hash,
       seedAuth: !effUserAuth,
     );
@@ -526,7 +541,7 @@ class KugouSigned {
     void run(String tierHash, String tierQuality, bool free, int aid, void Function() then,
         {int attempt = 0, bool userAuth = false, bool switchedAuth = false}) {
       if (done) return;
-      songURL(tierHash, tierQuality, lite: true, freePart: free, albumAudioId: aid,
+      songURL(tierHash, tierQuality, freePart: free, albumAudioId: aid,
           useUserAuth: userAuth,
           completion: (url, br, type) {
         if (done) return;
@@ -550,6 +565,14 @@ class KugouSigned {
         if (lastErrorCode == 20028 || lastErrorCode == 31863) {
           attemptLog += '${_shortFailReason()} ';
           then();
+          return;
+        }
+        // 20018：用户凭证非概念版签发（旧版标准版/网页扫码登录所得），
+        // 同档重试无意义，立即切回种子凭证，保证免费曲仍能正常播放。
+        if (userAuth && lastErrorCode == 20018 && !switchedAuth) {
+          attemptLog += '凭证非概念版 ';
+          run(tierHash, tierQuality, free, aid, then,
+              attempt: 0, userAuth: false, switchedAuth: true);
           return;
         }
         // 同档失败 / 被降档都重试一次（260ms 退避）：

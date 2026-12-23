@@ -21,7 +21,7 @@ class LoginPage extends StatefulWidget {
 
 class _LoginPageState extends State<LoginPage> {
   static const _tabs = [
-    ('验证码登录', '手机号收取验证码登录'),
+    ('验证码登录', '概念版通道 · 签到领 VIP 与会员曲请用此方式'),
     ('密码登录', '使用酷狗账号密码登录'),
     ('扫码登录', '使用酷狗音乐 App 扫码授权登录'),
   ];

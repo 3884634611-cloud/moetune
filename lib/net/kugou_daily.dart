@@ -198,6 +198,8 @@ class KugouDaily extends ChangeNotifier {
             'play_start': nowMs - 30000,
           },
           method: 'POST',
+          // 与概念版登录/取址保持同一套 appid=3116 凭证。
+          useLite: true,
         );
         final json = await _send(spec);
         final status = _asInt(json?['status']);
@@ -262,6 +264,7 @@ class KugouDaily extends ChangeNotifier {
       body: const {'mixsongid': 666075191},
       method: 'POST',
       base: 'https://gateway.kugou.com',
+      useLite: true,
     );
     spec?.headers['User-Agent'] =
         'Android13-1070-10566-201-0-ReportPlaySongToServerProtocol-wifi';
@@ -281,9 +284,14 @@ class KugouDaily extends ChangeNotifier {
     try {
       final spec = KugouSigned.request(
         path: '/v1/get_union_vip',
-        params: const {'busi_type': 'concept'},
+        params: const {
+          'busi_type': 'concept',
+          'opt_product_types': 'dvip,qvip',
+          'product_type': 'svip',
+        },
         method: 'GET',
         base: 'https://kugouvip.kugou.com',
+        useLite: true,
       );
       final json = await _send(spec);
       if (_asInt(json?['status']) != 1) return;

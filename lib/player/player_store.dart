@@ -684,7 +684,7 @@ class PlayerStore extends ChangeNotifier {
     buf.writeln('当前显示：${nowPlayingText.isEmpty ? quality.title : nowPlayingText}');
     buf.writeln('请求档位：${quality.title} · ${quality.detail}');
     buf.writeln('取址过程：${KugouSigned.attemptLog.isEmpty ? '一次到档（无降级）' : KugouSigned.attemptLog.trim()}');
-    buf.writeln('取址凭证：${KugouSigned.hasUserAuth ? '已登录账号（标准版）' : '匿名种子（概念版）'}');
+    buf.writeln('取址凭证：${KugouSigned.hasUserAuth ? '已登录账号（概念版 3116）' : '匿名种子（概念版 3116）'}');
     if (KugouSigned.lastErrorCode != 0) {
       buf.writeln('服务端错误：${KugouSigned.lastErrorCode} ${KugouSigned.lastErrorMessage}');
       buf.writeln('原因：${KugouSigned.lastFailReason}');

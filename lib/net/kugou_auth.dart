@@ -161,6 +161,7 @@ class KugouAuth {
       method: 'POST',
       base: 'http://login.user.kugou.com',
       bareAuth: true,
+      useLite: true,
     );
     spec?.headers['Content-Type'] = 'application/json';
 
@@ -202,19 +203,24 @@ class KugouAuth {
         : mobile;
 
     final pkPlain = '{"clienttime_ms":$dateMs,"key":"$tempKey"}';
-    final pk = KugouCrypto.rsaEncryptRaw(pkPlain);
+    // 概念版（lite）登录用概念版 RSA 公钥，签发的概念版 token 才能用于
+    // /v5/url 取址与每日签到领 VIP。
+    final pk = KugouCrypto.rsaEncryptRaw(
+        pkPlain, pem: KugouCrypto.litePublicPem);
     if (pk == null) {
       completion('RSA 加密失败');
       return;
     }
 
-    final key = KugouCrypto.md5Hex(
-        '${KugouSigned.appid}${KugouSigned.stdSalt}${KugouSigned.clientver}$dateMs');
+    final key = KugouSigned.conceptLoginKey(dateMs);
+    final t1 = KugouSigned.conceptLoginT1(dateMs);
+    final t2 = KugouSigned.conceptLoginT2(dateMs);
 
-    final raw = '{"plat":1,"support_multi":1,"t1":0,"t2":0,'
+    final raw = '{"plat":1,"support_multi":1,"t1":"$t1","t2":"$t2",'
         '"clienttime_ms":$dateMs,"mobile":"$masked","key":"$key",'
         '"pk":"$pk","params":"$paramsHex",'
-        '"t3":"MCwwLDAsMCwwLDAsMCwwLDA="}';
+        '"dfid":"${KugouSigned.dfid}","dev":"${KugouSigned.dev}",'
+        '"gitversion":"5f0b7c4"}';
 
     final spec = KugouSigned.request(
       path: '/v7/login_by_verifycode',
@@ -223,6 +229,7 @@ class KugouAuth {
       method: 'POST',
       base: 'https://loginserviceretry.kugou.com',
       bareAuth: true,
+      useLite: true,
     );
     spec?.headers['Content-Type'] = 'application/json';
     spec?.headers['support-calm'] = '1';
