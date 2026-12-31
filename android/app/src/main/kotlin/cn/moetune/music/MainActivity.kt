@@ -26,6 +26,22 @@ class MainActivity : AudioServiceActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        // 车机壳层（v1380 车机版同款）：方控按键 / 音源抢占 / 返回车机桌面。
+        // 手机上没有 FCE 服务，bridge 只做一次探针、无副作用；Dart 端仅车机版注册这些通道。
+        WheelBridge.attach(flutterEngine)
+        SourceBridge.attach(flutterEngine)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.moetune.music/nav")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "backToDesktop" -> {
+                        runOnUiThread {
+                            moveTaskToBack(true)
+                            result.success(true)
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
         // 横屏播放页常亮：仅在该页面横屏期间加 FLAG_KEEP_SCREEN_ON。
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "cn.moetune.music/screen")
             .setMethodCallHandler { call, result ->

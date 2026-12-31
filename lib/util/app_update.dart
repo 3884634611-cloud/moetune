@@ -16,9 +16,17 @@ const String kUpdateRepo = '3884634611-cloud/moetune';
 /// 调试时同样可用 `--dart-define=APP_BUILD=2387` 模拟"有新版"。
 const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2409);
 
+/// 车机版标记：`--dart-define=CAR_BUILD=true` 构建（armeabi-v7a / 横屏 / 车机壳层）。
+/// 车机版只认 release 里挂了 `*_car*.apk` 的版本，手机版照旧读 releases/latest。
+const bool kCarBuild = bool.fromEnvironment('CAR_BUILD', defaultValue: false);
+
 /// GitHub 最新 release 接口（公开仓库免 token）。
 const String kUpdateApi =
     'https://api.github.com/repos/$kUpdateRepo/releases/latest';
+
+/// 车机版用：拉 release 列表自己筛带 `_car` 安装包的那条。
+const String kUpdateReleasesApi =
+    'https://api.github.com/repos/$kUpdateRepo/releases?per_page=30';
 
 /// 自动检查间隔：6 小时，避免每次冷启动都打一次接口。
 const int _checkIntervalMs = 6 * 3600 * 1000;
@@ -90,6 +98,7 @@ Future<AppRelease?> fetchLatestRelease({void Function(String)? onError}) async {
     },
   ));
   try {
+    if (kCarBuild) return await _fetchCarRelease(dio);
     final res = await dio.get(kUpdateApi);
     final data = res.data;
     if (data is! Map) return null;
@@ -133,6 +142,43 @@ Future<AppRelease?> fetchLatestRelease({void Function(String)? onError}) async {
   } finally {
     dio.close();
   }
+}
+
+/// 车机版：从 release 列表里挑「构建号最大且挂了车机包（文件名含 `_car`、以 .apk 结尾）」的那条。
+/// 手机版 release 的 apk 是 arm64 的，车机（v7a）装了也起不来，所以必须按文件名区分。
+Future<AppRelease?> _fetchCarRelease(Dio dio) async {
+  final res = await dio.get(kUpdateReleasesApi);
+  final list = res.data;
+  if (list is! List) return null;
+  AppRelease? best;
+  for (final item in list) {
+    if (item is! Map) continue;
+    final tag = (item['tag_name'] as String?) ?? '';
+    final build = int.tryParse(tag.replaceAll(RegExp(r'[^0-9]'), '')) ?? 0;
+    if (build <= 0) continue;
+    var apkUrl = '';
+    var apkSize = 0;
+    for (final a in ((item['assets'] as List?) ?? const [])) {
+      if (a is! Map) continue;
+      final name = ((a['name'] as String?) ?? '').toLowerCase();
+      if (apkUrl.isEmpty && name.contains('_car') && name.endsWith('.apk')) {
+        apkUrl = (a['browser_download_url'] as String?) ?? '';
+        apkSize = (a['size'] as int?) ?? 0;
+      }
+    }
+    if (apkUrl.isEmpty) continue;
+    if (best == null || build > best.build) {
+      best = AppRelease(
+        build: build,
+        tag: tag,
+        notes: ((item['body'] as String?) ?? '').trim(),
+        apkUrl: apkUrl,
+        apkSize: apkSize,
+        pageUrl: (item['html_url'] as String?) ?? '',
+      );
+    }
+  }
+  return best;
 }
 
 /// 冷启动自动检查：有新版才弹窗，6 小时内不重复骚扰。

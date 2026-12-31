@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:provider/provider.dart';
 
+import 'car/car_bridge.dart';
 import 'net/kugou_auth.dart';
 import 'net/kugou_daily.dart';
 import 'net/netease_auth.dart';
@@ -16,6 +17,7 @@ import 'player/download_store.dart';
 import 'player/playlist_store.dart';
 import 'player/player_store.dart';
 import 'theme/app_theme.dart';
+import 'util/app_update.dart' show kCarBuild;
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -46,6 +48,8 @@ Future<void> main() async {
   final playlists = PlaylistStore();
   final store =
       PlayerStore(handler: handler, download: download, playlists: playlists);
+  // 车机版：接上方控按键 / 音源抢占 / 返回桌面三个原生通道；手机版不接。
+  if (kCarBuild) CarBridge.init(store);
   // 冷启动已是登录态时，启动即拉云端收藏与自建歌单，避免只显示本地缓存。
   if (KugouAuth.loggedIn) {
     // 收藏合并完（可能比歌单列表晚到）后再对齐一次「我喜欢」。
@@ -93,7 +97,8 @@ class MoeTuneApp extends StatelessWidget {
       statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
       statusBarBrightness: dark ? Brightness.dark : Brightness.light,
       systemNavigationBarColor: theme.bg,
-      systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+      systemNavigationBarIconBrightness:
+          dark ? Brightness.light : Brightness.dark,
     );
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlay,
