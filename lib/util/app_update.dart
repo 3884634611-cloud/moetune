@@ -14,7 +14,7 @@ const String kUpdateRepo = '3884634611-cloud/moetune';
 /// 当前构建号。每次发版必须与 `flutter build apk --build-number N` 的 N 一致；
 /// iOS 侧没有 build-number，构建时用 `--dart-define=APP_BUILD=N` 传入（默认同下）。
 /// 调试时同样可用 `--dart-define=APP_BUILD=2387` 模拟"有新版"。
-const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2406);
+const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2407);
 
 /// GitHub 最新 release 接口（公开仓库免 token）。
 const String kUpdateApi =
@@ -212,7 +212,10 @@ class _UpdateDialogState extends State<_UpdateDialog> {
   String? _error;
   String? _apkPath;
 
-  /// iOS 只能侧载：不在 App 内下载安装，改成开浏览器/仓库页。
+  /// iOS 下载好的 ipa 本机路径（存到 App 的 Documents，文件 App 可见）。
+  String? _ipaPath;
+
+  /// iOS 不能装自签包，只能下载后在 App 内导出再重签侧载。
   bool get _isIOS => !Platform.isAndroid;
 
   String get _sizeText {
@@ -233,6 +236,71 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = '打不开浏览器：$e');
+    }
+  }
+
+  /// iOS：App 内直接下载 ipa 到 Documents，下完自动拉起系统分享面板导出。
+  /// 以前 iOS 只调 openUrl 去仓库页，而 iOS 端根本没注册 cn.moetune.music/screen 通道，
+  /// 点了毫无反应；现在下载、保存、分享都在 App 内走通。
+  Future<void> _startIosDownload() async {
+    final url = widget.release.ipaUrl;
+    if (url.isEmpty) {
+      setState(() => _error = '该版本没有挂 ipa 安装包，稍后再试或去仓库页手动下载');
+      return;
+    }
+    setState(() {
+      _downloading = true;
+      _progress = 0;
+      _error = null;
+    });
+    final dio = Dio(BaseOptions(
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(minutes: 10),
+      headers: {'User-Agent': 'moetune-app'},
+    ));
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final path = '${dir.path}/yuanyin_${widget.release.build}_unsigned.ipa';
+      final f = File(path);
+      if (await f.exists()) await f.delete();
+      await dio.download(
+        url,
+        path,
+        onReceiveProgress: (got, total) {
+          if (!mounted) return;
+          if (total > 0) setState(() => _progress = got / total);
+        },
+      );
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _progress = 1;
+        _ipaPath = path;
+      });
+      await _shareIpa();
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _downloading = false;
+        _error = '下载失败：$e';
+      });
+    } finally {
+      dio.close();
+    }
+  }
+
+  /// iOS：把下好的 ipa 交给系统分享面板（存到「文件」/ AirDrop / 发给重签工具）。
+  Future<void> _shareIpa() async {
+    final path = _ipaPath;
+    if (path == null) return;
+    try {
+      await _sysChannel.invokeMethod('shareFile', path);
+    } on PlatformException catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '导出失败：${e.message}\n安装包已存到「文件」App → 我的 iPhone → 元音');
+    } catch (e) {
+      if (!mounted) return;
+      setState(() => _error = '导出失败：$e\n安装包已存到「文件」App → 我的 iPhone → 元音');
     }
   }
 
@@ -334,8 +402,11 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           if (_isIOS) ...[
             const SizedBox(height: 10),
             Text(
-              'iOS 装 App 只能侧载，App 内不能自动覆盖安装：\n'
-              '点「去仓库下载」在浏览器里拿最新的 ipa，用 Sideloadly / AltStore 重签后安装即可。',
+              _ipaPath == null
+                  ? 'iOS 不允许 App 自动覆盖安装：点「下载 iOS 包」会在这里直接下好 ipa，\n'
+                      '下完自动弹出分享面板，存到「文件」或发给重签工具（Sideloadly / 爱思 / AltStore）即可。'
+                  : '已下载好，并在「文件」App → 我的 iPhone → 元音 里留有副本。\n'
+                      '用 Sideloadly / 爱思 / AltStore 重签这个 ipa 后安装即可覆盖本机版本。',
               style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
             ),
           ],
@@ -361,12 +432,22 @@ class _UpdateDialogState extends State<_UpdateDialog> {
               : () => Navigator.of(context).pop(),
           child: const Text('稍后'),
         ),
-        if (_isIOS)
+        if (_isIOS) ...[
+          TextButton(
+            onPressed: _downloading ? null : _openRepo,
+            child: const Text('仓库页'),
+          ),
           FilledButton(
-            onPressed: _openRepo,
-            child: const Text('去仓库下载'),
-          )
-        else
+            onPressed: _downloading || _installing
+                ? null
+                : (_ipaPath == null ? _startIosDownload : _shareIpa),
+            child: Text(_downloading
+                ? '下载 ${(_progress * 100).toStringAsFixed(0)}%'
+                : _ipaPath == null
+                    ? '下载 iOS 包'
+                    : '导出 / 分享 ipa'),
+          ),
+        ] else
           FilledButton(
             onPressed: (_downloading || _installing)
                 ? null
