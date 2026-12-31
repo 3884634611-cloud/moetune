@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../models/app_source.dart';
 import '../net/kugou_auth.dart';
 import '../net/kugou_daily.dart';
+import '../net/kugou_favorites.dart';
 import '../net/kugou_playlists.dart';
 import '../player/download_store.dart';
 import '../player/playlist_store.dart';
@@ -198,6 +199,24 @@ class LibraryPage extends StatelessWidget {
               ),
             ),
           SectionTitle(text: '我的歌单 · ${plStore.playlists.length}'),
+          if (KugouPlaylists.loggedIn())
+            GestureDetector(
+              onTap: () {
+                context.read<PlaylistStore>().syncFromCloud(force: true);
+                context.read<PlayerStore>().syncFavoritesFromCloud(force: true);
+              },
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 0, 12, 4),
+                child: Text(
+                  '云端同步：${plStore.syncStatus.isEmpty ? '待同步' : plStore.syncStatus}'
+                  '${KugouFavorites.favNote.isEmpty ? '' : ' · 收藏 ${KugouFavorites.favNote}'}'
+                  '\n点了没同步过来？点这一行重试',
+                  style: TextStyle(fontSize: 10, color: theme.textFaint),
+                  maxLines: 3,
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ),
           if (plStore.playlists.isEmpty)
             const EmptyBlock(text: '暂无歌单', detail: '在播放页点添加到歌单可新建')
           else

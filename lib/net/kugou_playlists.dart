@@ -150,14 +150,12 @@ class KugouPlaylists {
       'page': 1,
       'pagesize': 100,
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v7/get_all_list',
       params: const {'plat': '1'},
       body: body,
       method: 'POST',
     );
-
-    final json = await _send(spec);
     final data = json?['data'] as Map<String, dynamic>?;
     final raw = _objList(
         data ?? const {}, const ['info', 'list', 'list_info', 'songs']);
@@ -205,14 +203,11 @@ class KugouPlaylists {
       'show_cover': 1,
       'token': KugouSigned.token,
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v4/get_list_all_file_v3',
-      params: const {},
       body: body,
       method: 'POST',
     );
-
-    final json = await _send(spec);
     final data = json?['data'] as Map<String, dynamic>?;
     final raw = _objList(
         data ?? const {}, const ['songs', 'list', 'list_info', 'info', 'songs_info']);
@@ -240,13 +235,12 @@ class KugouPlaylists {
       'list_create_gid': '',
       'from_shupinmv': 0,
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v5/add_list',
       params: {'last_time': now.toString(), 'last_area': 'gztx'},
       body: body,
       method: 'POST',
     );
-    final json = await _send(spec);
     final data = json?['data'] as Map<String, dynamic>?;
     final listid = data != null
         ? _longMulti(data, const ['listid', 'list_id', 'id']).toString()
@@ -263,8 +257,16 @@ class KugouPlaylists {
   // MARK: - 上云加歌 / 删歌
 
   /// 加歌到指定云端歌单；成功回调 true。
+  /// 酷狗云歌单按 hash 记歌，网易云来源的曲目没有酷狗 hash，传空 hash 会被服务端丢弃，
+  /// 这里直接跳过并记入 note，让 UI 能说明「本地有几首没上云」而不是静默失败。
   static Future<void> addSong(String listid, Song song, void Function(bool) onDone) async {
     if (!loggedIn() || listid.isEmpty) {
+      onDone(false);
+      return;
+    }
+    final hash = (song.kugouHash ?? '').toLowerCase();
+    if (hash.isEmpty || song.isNetease) {
+      note = '加歌上云 跳过（非酷狗曲目：${song.name}）';
       onDone(false);
       return;
     }
@@ -274,7 +276,7 @@ class KugouPlaylists {
     final res = {
       'number': 1,
       'name': song.name,
-      'hash': song.kugouHash ?? '',
+      'hash': hash,
       'size': 0,
       'sort': 0,
       'timelen': 0,
@@ -293,17 +295,16 @@ class KugouPlaylists {
       'data': [res],
     };
     final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v6/add_song',
       params: {'last_time': now.toString(), 'last_area': 'gztx'},
       body: body,
       method: 'POST',
     );
-    final json = await _send(spec);
+    final code = _toInt(json?['error_code']);
     final ok = (json?['status'] as int?) == 1 ||
-        (json?['error_code'] as int?) == 0 ||
-        json?['data'] != null;
-    note = '加歌上云 ${ok ? 'ok' : 'fail'}';
+        code == 0 && json?['data'] != null;
+    note = '加歌上云 ${ok ? 'ok' : 'fail status=${json?['status']} code=$code'}';
     onDone(ok);
   }
 
@@ -324,24 +325,14 @@ class KugouPlaylists {
       'token': KugouSigned.token,
       'list_ver': 0,
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v4/delete_songs',
-      params: const {},
       body: body,
       method: 'POST',
     );
-    final json = await _send(spec);
     final ok = (json?['status'] as int?) == 1 ||
         (json?['error_code'] as int?) == 0;
     note = '删歌上云 ${ok ? 'ok' : 'fail'}';
     onDone(ok);
-  }
-
-  // MARK: - 发送封装
-
-  static Future<Map<String, dynamic>?> _send(RequestSpec? spec) {
-    final completer = Completer<Map<String, dynamic>?>();
-    KugouSigned.send(spec, (json) => completer.complete(json));
-    return completer.future;
   }
 }

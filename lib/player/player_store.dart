@@ -340,7 +340,12 @@ class PlayerStore extends ChangeNotifier {
     });
   }
 
-  void resetCloudSync() => _cloudSynced = false;
+  /// 退出登录 / 换账号时重置：连冷却时间一起清掉，否则新账号登录后
+  /// 会被上一个账号那次失败尝试的 60 秒冷却挡住，表现为登录了但收藏不出现。
+  void resetCloudSync() {
+    _cloudSynced = false;
+    _lastCloudTry = DateTime.fromMillisecondsSinceEpoch(0);
+  }
 
   void _addRecent(Song song) {
     recent = [song, ...recent.where((r) => r.id != song.id)].take(60).toList();

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -156,6 +157,71 @@ class KugouSigned {
   /// 扫码登录用 webSalt 签名。
   static String webSignature(Map<String, String> params) =>
       _signature(params, webSalt);
+
+  // MARK: - 云业务接口通道（概念版 / 标准版）
+
+  /// 云歌单、云端「我喜欢」、听歌历史等业务接口使用的签名通道。
+  ///
+  /// v2404 起登录统一走概念版（appid=3116 / liteSalt），token 按登录平台签发；
+  /// 若仍用标准版（appid=1005 / stdSalt）调云接口，服务端回 20017「凭证平台不匹配」，
+  /// 表现为登录后拉不到云端歌单与收藏、本地加歌也写不进云端。
+  /// 这里默认跟随登录通道（概念版），遇到 20017 / 20018 / 20006 自动换另一通道重试一次，
+  /// 哪条通道成功就记住哪条，避免账号登录方式变化后再次静默失效。
+  static const String _kCloudLite = 'kugouCloudLite';
+
+  static bool get cloudLite => Prefs.getBool(_kCloudLite, true);
+
+  static String cloudNote = '';
+
+  static Future<Map<String, dynamic>?> sendCloud({
+    required String path,
+    Map<String, String> params = const {},
+    Map<String, dynamic>? body,
+    String method = 'POST',
+    String? base,
+  }) async {
+    var lite = cloudLite;
+    Map<String, dynamic>? last;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final spec = request(
+        path: path,
+        params: params,
+        body: body,
+        method: method,
+        useLite: lite,
+        base: base,
+      );
+      final json = await _cloudSend(spec);
+      if (json != null) {
+        last = json;
+        final st = _asInt(json['status']);
+        final ec = _asInt(json['error_code']) != 0
+            ? _asInt(json['error_code'])
+            : _asInt(json['errcode']);
+        final ok = st == 1 || ec == 0;
+        if (ok) {
+          if (lite != cloudLite) {
+            Prefs.putBool(_kCloudLite, lite);
+          }
+          cloudNote = '${lite ? '概念版' : '标准版'}通道 ok';
+          return json;
+        }
+        cloudNote = '${lite ? '概念版' : '标准版'}通道 status=$st code=$ec';
+        final retryable = ec == 20017 || ec == 20018 || ec == 20006;
+        if (!retryable) return json;
+      } else {
+        cloudNote = '${lite ? '概念版' : '标准版'}通道无回包';
+      }
+      lite = !lite;
+    }
+    return last;
+  }
+
+  static Future<Map<String, dynamic>?> _cloudSend(RequestSpec? spec) {
+    final completer = Completer<Map<String, dynamic>?>();
+    send(spec, (json) => completer.complete(json));
+    return completer.future;
+  }
 
   /// 概念版验证码登录的 key：md5(3116 + liteSalt + 11440 + 毫秒时间戳)。
   static String conceptLoginKey(int dateMs) =>

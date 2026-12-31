@@ -30,5 +30,11 @@ class Prefs {
   static Future<void> putInt(String key, int value) =>
       _sp.setInt(_prefix + key, value);
 
+  static bool getBool(String key, [bool def = false]) =>
+      _sp.getBool(_prefix + key) ?? def;
+
+  static Future<void> putBool(String key, bool value) =>
+      _sp.setBool(_prefix + key, value);
+
   static Future<void> remove(String key) => _sp.remove(_prefix + key);
 }

@@ -171,7 +171,7 @@ class KugouFavorites {
       onDone(null);
       return;
     }
-    final tracks = await _fetchTracks(g.isEmpty ? listid.toString() : g);
+    final tracks = await _fetchTracks(g, listid);
     onDone(tracks);
   }
 
@@ -184,54 +184,60 @@ class KugouFavorites {
       'page': 1,
       'pagesize': 30,
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v7/get_all_list',
       params: const {'plat': '1'},
       body: body,
       method: 'POST',
     );
-    final json = await _send(spec);
     _note('歌单列表', json);
     final data = json?['data'] as Map<String, dynamic>?;
     final raw = _objList(data ?? const {}, const ['info', 'list', 'list_info', 'songs']);
 
+    String nameOf(Map<String, dynamic> it) => _asString(it, 'name').isEmpty
+        ? _asString(it, 'list_name')
+        : _asString(it, 'name');
+    String gidOf(Map<String, dynamic> it) => _asString(it, 'list_create_gid').isEmpty
+        ? _asString(it, 'gid')
+        : _asString(it, 'list_create_gid');
+
     bool valid(Map<String, dynamic> it) {
-      final n = _asString(it, 'name').isEmpty
-          ? _asString(it, 'list_name')
-          : _asString(it, 'name');
+      final n = nameOf(it);
       final lid = _longMulti(it, const ['listid', 'list_id', 'id']);
-      final g = _asString(it, 'list_create_gid').isEmpty
-          ? _asString(it, 'gid')
-          : _asString(it, 'list_create_gid');
+      final g = gidOf(it);
       return n.isNotEmpty && lid != 0 && g.isNotEmpty && it['authors'] == null;
     }
 
     Map<String, dynamic>? chosen;
+    // 优先「我喜欢」：服务端默认名就是「我喜欢」，个别账号会改名，退一步按名字含「喜欢」找。
     for (final it in raw) {
-      final n = _asString(it, 'name').isEmpty
-          ? _asString(it, 'list_name')
-          : _asString(it, 'name');
-      if (n == '我喜欢') {
+      if (nameOf(it) == '我喜欢') {
         chosen = it;
         break;
       }
     }
-    chosen ??= raw.isEmpty ? null : raw.firstWhere(valid, orElse: () => <String, dynamic>{});
-    if (chosen == null || chosen.isEmpty) chosen = null;
+    if (chosen == null) {
+      for (final it in raw) {
+        if (nameOf(it).contains('喜欢')) {
+          chosen = it;
+          break;
+        }
+      }
+    }
+    if (chosen == null) {
+      for (final it in raw) {
+        if (valid(it)) {
+          chosen = it;
+          break;
+        }
+      }
+    }
 
     final listid = chosen == null
         ? 0
         : _longMulti(chosen, const ['listid', 'list_id', 'id']);
-    final pickedGid = chosen == null
-        ? ''
-        : (_asString(chosen, 'list_create_gid').isEmpty
-            ? _asString(chosen, 'gid')
-            : _asString(chosen, 'list_create_gid'));
-    final chosenName = chosen == null
-        ? ''
-        : (_asString(chosen, 'name').isEmpty
-            ? _asString(chosen, 'list_name')
-            : _asString(chosen, 'name'));
+    final pickedGid = chosen == null ? '' : gidOf(chosen);
+    final chosenName = chosen == null ? '' : nameOf(chosen);
 
     if (listid != 0) Prefs.putString(_kListId, listid.toString());
     if (pickedGid.isNotEmpty) Prefs.putString(_kGid, pickedGid);
@@ -240,7 +246,39 @@ class KugouFavorites {
     return (listid, pickedGid);
   }
 
-  static Future<List<Song>?> _fetchTracks(String gid) async {
+  static Future<List<Song>?> _fetchTracks(String gid, int listid) async {
+    if (gid.isNotEmpty) {
+      final out = await _fetchTracksByGid(gid);
+      if (out != null) return out;
+    }
+    // gid 缺失或好友歌单接口取不到时，退回自建歌单曲目接口（type=1 表示收藏歌单）。
+    if (listid == 0) return null;
+    final body = {
+      'listid': listid,
+      'userid': KugouSigned.userid,
+      'type': 1,
+      'page': 1,
+      'pagesize': 300,
+      'area_code': 1,
+      'allplatform': 1,
+      'show_cover': 1,
+      'token': KugouSigned.token,
+    };
+    final json = await KugouSigned.sendCloud(
+      path: '/cloudlist.service/v4/get_list_all_file_v3',
+      body: body,
+      method: 'POST',
+    );
+    _note('收藏曲目(自建)', json);
+    final data = json?['data'] as Map<String, dynamic>?;
+    final raw = _objList(
+        data ?? const {}, const ['songs', 'list', 'list_info', 'info', 'songs_info']);
+    final out = raw.map(_parseSong).whereType<Song>().toList();
+    favNote = '收藏曲目(自建) 候选${raw.length} 解析${out.length}';
+    return out.isEmpty ? null : out;
+  }
+
+  static Future<List<Song>?> _fetchTracksByGid(String gid) async {
     final extra = <String, String>{
       'global_collection_id': gid,
       'area_code': '1',
@@ -252,12 +290,11 @@ class KugouFavorites {
       'extend_fields': 'abtags,hot_cmt,popularization',
       'pagesize': '100',
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/pubsongs/v2/get_other_list_file_nofilt',
       params: extra,
       method: 'GET',
     );
-    final json = await _send(spec);
     _note('歌单曲目', json);
     final data = json?['data'] as Map<String, dynamic>?;
     final raw = _objList(
@@ -313,13 +350,12 @@ class KugouFavorites {
       'data': [res],
     };
     final now = (DateTime.now().millisecondsSinceEpoch ~/ 1000).toString();
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v6/add_song',
       params: {'last_time': now, 'last_area': 'gztx'},
       body: body,
       method: 'POST',
     );
-    final json = await _send(spec);
     _note('加歌上云', json);
     final ok = (json?['status'] as int?) == 1 ||
         (json?['error_code'] as int?) == 0 ||
@@ -334,7 +370,11 @@ class KugouFavorites {
       onDone(false);
       return;
     }
-    final lid = _listId();
+    var lid = _listId();
+    if (lid.isEmpty || lid == '0') {
+      final picked = await _fetchMyLikeListId();
+      lid = picked.$1 == 0 ? '' : picked.$1.toString();
+    }
     if (lid.isEmpty || lid == '0') {
       onDone(false);
       return;
@@ -349,13 +389,11 @@ class KugouFavorites {
       'token': KugouSigned.token,
       'list_ver': 0,
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/cloudlist.service/v4/delete_songs',
-      params: const {},
       body: body,
       method: 'POST',
     );
-    final json = await _send(spec);
     _note('取消上云', json);
     final ok = (json?['status'] as int?) == 1 ||
         (json?['error_code'] as int?) == 0;
@@ -375,21 +413,12 @@ class KugouFavorites {
       'token': KugouSigned.token,
       'userid': KugouSigned.userid,
     };
-    final spec = KugouSigned.request(
+    final json = await KugouSigned.sendCloud(
       path: '/playhistory/v1/upload_songs',
       params: const {'plat': '3'},
       body: body,
       method: 'POST',
     );
-    final json = await _send(spec);
     _note('历史上报', json);
-  }
-
-  // MARK: - 发送封装
-
-  static Future<Map<String, dynamic>?> _send(RequestSpec? spec) {
-    final completer = Completer<Map<String, dynamic>?>();
-    KugouSigned.send(spec, (json) => completer.complete(json));
-    return completer.future;
   }
 }

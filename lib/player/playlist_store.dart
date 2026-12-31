@@ -89,6 +89,12 @@ class PlaylistStore extends ChangeNotifier {
   static const _kKey = 'localPlaylists';
   bool _cloudLoaded = false;
 
+  /// 本地→云端补传状态，账号卡片小字展示，替代原来的静默失败。
+  String syncStatus = '';
+
+  bool _pushing = false;
+  DateTime _lastCloudTry = DateTime.fromMillisecondsSinceEpoch(0);
+
   PlaylistStore() {
     _restore();
   }
@@ -96,7 +102,11 @@ class PlaylistStore extends ChangeNotifier {
   bool get cloudLoaded => _cloudLoaded;
 
   /// 退出登录时重置云端拉取标记，下次登录重新同步；本地缓存歌单保留为离线可见。
-  void resetCloudSync() => _cloudLoaded = false;
+  void resetCloudSync() {
+    _cloudLoaded = false;
+    _lastCloudTry = DateTime.fromMillisecondsSinceEpoch(0);
+    syncStatus = '';
+  }
 
   String _key(Song song) => song.isNetease
       ? 'netease:${song.neteaseId > 0 ? song.neteaseId : song.id}'
@@ -126,11 +136,21 @@ class PlaylistStore extends ChangeNotifier {
   }
 
   /// 登录后拉取云端自建歌单，按 cloudListid 合并进本地；曲目详情页按需拉取。
+  /// 合并完再把「本地还没上云」的歌单补建到云端、把本地曲目补传上去。
   Future<void> syncFromCloud({bool force = false}) async {
     if (_cloudLoaded && !force) return;
     if (!KugouPlaylists.loggedIn()) return;
+    // 拉取失败时页面重建会反复触发，加 30 秒冷却避免请求风暴被风控。
+    final now = DateTime.now();
+    if (!force && now.difference(_lastCloudTry).inSeconds < 30) return;
+    _lastCloudTry = now;
+
     final lists = await KugouPlaylists.fetchLists();
-    if (lists == null) return;
+    if (lists == null) {
+      syncStatus = '云端歌单拉取失败 · ${KugouPlaylists.note}';
+      notifyListeners();
+      return;
+    }
     _cloudLoaded = true;
 
     for (final cl in lists) {
@@ -144,24 +164,93 @@ class PlaylistStore extends ChangeNotifier {
           cloudCover: cl.cover,
           cloudCount: cl.count,
         );
-      } else {
-        playlists.insert(
-          0,
-          LocalPlaylist(
-            id: 'cloud_${cl.id}',
-            name: cl.name,
-            songs: [],
-            cloudListid: lid,
-            cloudGid: cl.gid,
-            cloudType: 0,
-            cloudCover: cl.cover,
-            cloudCount: cl.count,
-          ),
-        );
+        continue;
       }
+      // 本地同名且尚未上云的歌单直接绑定到这条云端歌单，避免同名字出现两份。
+      final localIdx = playlists.indexWhere(
+          (p) => p.cloudListid.isEmpty && p.name.trim() == cl.name.trim());
+      if (localIdx >= 0) {
+        final p = playlists[localIdx];
+        playlists[localIdx] = p.copyWith(
+          cloudListid: lid,
+          cloudGid: cl.gid,
+          cloudCover: cl.cover,
+          cloudCount: cl.count,
+        );
+        continue;
+      }
+      playlists.insert(
+        0,
+        LocalPlaylist(
+          id: 'cloud_${cl.id}',
+          name: cl.name,
+          songs: [],
+          cloudListid: lid,
+          cloudGid: cl.gid,
+          cloudType: 0,
+          cloudCover: cl.cover,
+          cloudCount: cl.count,
+        ),
+      );
     }
     _persist();
     notifyListeners();
+
+    await _pushLocalToCloud();
+  }
+
+  /// 把本地还没绑定云端的歌单补建到酷狗，并把歌单里的曲目补传上去。
+  /// 已有云端歌单里的本地新增曲目也会顺带补传，保证「本地添加的」最终能进酷狗。
+  Future<void> _pushLocalToCloud() async {
+    if (_pushing || !KugouPlaylists.loggedIn()) return;
+    _pushing = true;
+    var created = 0;
+    var createdFailed = 0;
+    var uploaded = 0;
+    var skipped = 0;
+    try {
+      final targets = playlists.where((p) => p.cloudListid.isEmpty).toList();
+      for (final pl in targets) {
+        final pair = await KugouPlaylists.createList(pl.name);
+        final lid = pair.$1;
+        if (lid.isEmpty) {
+          createdFailed++;
+          continue;
+        }
+        final idx = playlists.indexWhere((p) => p.id == pl.id);
+        if (idx < 0) continue;
+        playlists[idx] = playlists[idx]
+            .copyWith(cloudListid: lid, cloudGid: pair.$2, cloudCount: pl.songs.length);
+        _persist();
+        notifyListeners();
+        created++;
+        for (final s in pl.songs.take(300)) {
+          var ok = false;
+          await KugouPlaylists.addSong(lid, s, (v) => ok = v);
+          if (ok) {
+            uploaded++;
+          } else {
+            skipped++;
+          }
+          await Future<void>.delayed(const Duration(milliseconds: 400));
+        }
+      }
+      // 已绑定云端歌单里「本地有、云端没有」的曲目在详情页拉到云端曲目时精确补传，
+      // 那里能拿到云端现有的 hash 集合，不会重复写云端。
+    } finally {
+      _pushing = false;
+      final cloudCount = playlists.where((p) => p.isCloud).length;
+      final parts = <String>[
+        '云端歌单 $cloudCount 个',
+        if (created > 0) '本地歌单已上传 $created 个',
+        if (uploaded > 0) '补传 $uploaded 首',
+        if (skipped > 0) '$skipped 首未上云（非酷狗曲目或写失败）',
+        if (createdFailed > 0) '$createdFailed 个新建失败',
+      ];
+      syncStatus = parts.join(' · ');
+      _persist();
+      notifyListeners();
+    }
   }
 
   /// 新建歌单，返回新歌单 id；名称为空时给默认名。本地先落，登录后异步上云拿 listid。
@@ -253,9 +342,11 @@ class PlaylistStore extends ChangeNotifier {
   }
 
   /// 详情页拉到云端曲目后回填：按 hash/id 去重合并，云端曲目优先。
+  /// 合并后把「只在本地有」的曲目补传上云，这也是登录前加到歌单里的歌最终进酷狗的路径。
   void attachTracks(String plId, List<Song> tracks) {
     final pl = byId(plId);
     if (pl == null) return;
+    final cloudKeys = <String>{for (final s in tracks) _key(s)};
     final merged = <Song>[];
     final keys = <String>{};
     for (final s in [...tracks, ...pl.songs]) {
@@ -265,6 +356,16 @@ class PlaylistStore extends ChangeNotifier {
     playlists[idx] = pl.copyWith(songs: merged, cloudCount: merged.length);
     _persist();
     notifyListeners();
+
+    if (!pl.isCloud || !KugouPlaylists.loggedIn()) return;
+    final localOnly =
+        merged.where((s) => !cloudKeys.contains(_key(s))).take(100).toList();
+    for (var i = 0; i < localOnly.length; i++) {
+      final s = localOnly[i];
+      Future<void>.delayed(Duration(milliseconds: 400 * (i + 1)), () {
+        KugouPlaylists.addSong(pl.cloudListid, s, (_) {});
+      });
+    }
   }
 
   /// 「我喜欢」与收藏列表共用同一份云端曲目：整体替换，保证两处数量与内容一致。
