@@ -14,7 +14,7 @@ const String kUpdateRepo = '3884634611-cloud/moetune';
 /// 当前构建号。每次发版必须与 `flutter build apk --build-number N` 的 N 一致；
 /// iOS 侧没有 build-number，构建时用 `--dart-define=APP_BUILD=N` 传入（默认同下）。
 /// 调试时同样可用 `--dart-define=APP_BUILD=2387` 模拟"有新版"。
-const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2407);
+const int kAppBuild = int.fromEnvironment('APP_BUILD', defaultValue: 2408);
 
 /// GitHub 最新 release 接口（公开仓库免 token）。
 const String kUpdateApi =
@@ -224,19 +224,28 @@ class _UpdateDialogState extends State<_UpdateDialog> {
     return mb <= 0 ? '' : '${mb.toStringAsFixed(1)} MB';
   }
 
+  String _repoUrl = '';
+
   Future<void> _openRepo() async {
     final url = widget.release.pageUrl.isNotEmpty
         ? widget.release.pageUrl
         : 'https://github.com/$kUpdateRepo/releases';
+    _repoUrl = url;
     try {
       await _sysChannel.invokeMethod('openUrl', url);
     } on PlatformException catch (e) {
       if (!mounted) return;
-      setState(() => _error = '打不开浏览器：${e.message}');
+      setState(() => _error = '自动打开浏览器失败：${e.message}，可复制下面链接到 Safari 打开');
     } catch (e) {
       if (!mounted) return;
-      setState(() => _error = '打不开浏览器：$e');
+      setState(() => _error = '自动打开浏览器失败：$e，可复制下面链接到 Safari 打开');
     }
+  }
+
+  Future<void> _copyRepoUrl() async {
+    await Clipboard.setData(ClipboardData(text: _repoUrl));
+    if (!mounted) return;
+    setState(() => _error = '仓库链接已复制，去 Safari 粘贴打开即可');
   }
 
   /// iOS：App 内直接下载 ipa 到 Documents，下完自动拉起系统分享面板导出。
@@ -297,7 +306,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
       await _sysChannel.invokeMethod('shareFile', path);
     } on PlatformException catch (e) {
       if (!mounted) return;
-      setState(() => _error = '导出失败：${e.message}\n安装包已存到「文件」App → 我的 iPhone → 元音');
+      setState(
+          () => _error = '导出失败：${e.message}\n安装包已存到「文件」App → 我的 iPhone → 元音');
     } catch (e) {
       if (!mounted) return;
       setState(() => _error = '导出失败：$e\n安装包已存到「文件」App → 我的 iPhone → 元音');
@@ -396,8 +406,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           if (_sizeText.isNotEmpty) ...[
             const SizedBox(height: 10),
             Text('${_isIOS ? 'iOS 包' : '安装包'} $_sizeText',
-                style:
-                    TextStyle(fontSize: 12, color: Theme.of(context).hintColor)),
+                style: TextStyle(
+                    fontSize: 12, color: Theme.of(context).hintColor)),
           ],
           if (_isIOS) ...[
             const SizedBox(height: 10),
@@ -407,7 +417,8 @@ class _UpdateDialogState extends State<_UpdateDialog> {
                       '下完自动弹出分享面板，存到「文件」或发给重签工具（Sideloadly / 爱思 / AltStore）即可。'
                   : '已下载好，并在「文件」App → 我的 iPhone → 元音 里留有副本。\n'
                       '用 Sideloadly / 爱思 / AltStore 重签这个 ipa 后安装即可覆盖本机版本。',
-              style: TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
+              style:
+                  TextStyle(fontSize: 12, color: Theme.of(context).hintColor),
             ),
           ],
           if (_downloading) ...[
@@ -419,9 +430,27 @@ class _UpdateDialogState extends State<_UpdateDialog> {
           ],
           if (_error != null) ...[
             const SizedBox(height: 12),
-            Text(_error!,
+            SelectableText(_error!,
                 style: TextStyle(
                     fontSize: 12, color: Theme.of(context).colorScheme.error)),
+          ],
+          if (_repoUrl.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(
+                  child: SelectableText(
+                    _repoUrl,
+                    style: TextStyle(
+                        fontSize: 11, color: Theme.of(context).hintColor),
+                  ),
+                ),
+                TextButton(
+                  onPressed: _copyRepoUrl,
+                  child: const Text('复制链接'),
+                ),
+              ],
+            ),
           ],
         ],
       ),

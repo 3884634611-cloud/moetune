@@ -16,12 +16,12 @@ import UIKit
     // 与 Android 同名的 cn.moetune.music/screen 通道：
     // 横屏常亮、更新弹窗打开仓库页/分享 ipa 都走这里。
     // 之前 iOS 没注册该通道，更新弹窗「去仓库下载」点了直接抛 MissingPluginException，毫无反应。
-    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "MoeTuneScreenChannel") {
-      let channel = FlutterMethodChannel(
-        name: "cn.moetune.music/screen",
-        binaryMessenger: registrar.messenger()
-      )
-      channel.setMethodCallHandler { [weak self] call, result in
+    // 应用级通道按 Flutter 3.44 隐式引擎的推荐方式挂在 applicationRegistrar 上（不是插件 registrar）。
+    let channel = FlutterMethodChannel(
+      name: "cn.moetune.music/screen",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    channel.setMethodCallHandler { [weak self] call, result in
         switch call.method {
         case "keepAwake":
           let on = (call.arguments as? Bool) ?? false
@@ -54,7 +54,6 @@ import UIKit
         default:
           result(FlutterMethodNotImplemented)
         }
-      }
     }
   }
 
